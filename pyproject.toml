@@ -1,5 +1,5 @@
 [project]
-name = "rejuvinol-geo"
+name = "rejuvenor-geo"
 version = "0.1.0"
 description = "리주비놀 GEO 자동화: 멀티 에이전트 코어 + 수집기/대시보드/배포 어댑터"
 requires-python = ">=3.10"
@@ -11,7 +11,7 @@ collector = ["playwright"]
 deploy = ["paramiko"]
 drive = ["google-api-python-client", "google-auth"]
 dev = ["pytest"]
-all = ["rejuvinol-geo[llm,collector,deploy,drive,dev]"]
+all = ["rejuvenor-geo[llm,collector,deploy,drive,dev]"]
 
 [tool.setuptools]
 packages = ["agents", "collector", "dashboard", "deploy"]

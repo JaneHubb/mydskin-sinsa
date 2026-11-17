@@ -9,7 +9,7 @@
 이 폴더는 이미 로컬 git 커밋이 되어 있습니다. GitHub에서 **Private** 레포를 만든 뒤:
 
 ```bash
-git remote add origin git@github.com:<내계정>/rejuvinol-geo.git
+git remote add origin git@github.com:<내계정>/rejuvenor-geo.git
 ```
 
 ```bash
@@ -21,11 +21,11 @@ git push -u origin main
 ## 1. 서버 설치
 
 ```bash
-git clone git@github.com:<내계정>/rejuvinol-geo.git ~/rejuvinol-geo
+git clone git@github.com:<내계정>/rejuvenor-geo.git ~/rejuvenor-geo
 ```
 
 ```bash
-cd ~/rejuvinol-geo && bash scripts/setup_server.sh
+cd ~/rejuvenor-geo && bash scripts/setup_server.sh
 ```
 
 스크립트가 하는 일: Python 3.10+ 확인 → `.venv` 생성·패키지 설치 → Playwright Chromium 설치·실행 확인 → `data/`·`logs/` 700, `.env` 600 권한 → `claude` CLI 확인 → mock 스모크 테스트 → crontab 항목 출력.
@@ -47,19 +47,19 @@ python scripts/chatgpt_login.py
 | `data/chrome_profile/` (브라우저 프로필 전체) | 폴더 복사 | **로컬 PC도 Linux일 때만.** Windows·macOS 프로필은 쿠키가 OS 키체인으로 암호화돼 서버에서 풀리지 않습니다 |
 
 ```bash
-scp data/chatgpt_state.json 서버계정@서버주소:~/rejuvinol-geo/data/
+scp data/chatgpt_state.json 서버계정@서버주소:~/rejuvenor-geo/data/
 ```
 
 (Linux PC에서 프로필 폴더째 옮길 때)
 
 ```bash
-rsync -a --delete data/chrome_profile/ 서버계정@서버주소:~/rejuvinol-geo/data/chrome_profile/
+rsync -a --delete data/chrome_profile/ 서버계정@서버주소:~/rejuvenor-geo/data/chrome_profile/
 ```
 
 서버에서 권한을 다시 잠급니다.
 
 ```bash
-chmod 700 ~/rejuvinol-geo/data ~/rejuvinol-geo/data/chrome_profile; chmod 600 ~/rejuvinol-geo/data/chatgpt_state.json
+chmod 700 ~/rejuvenor-geo/data ~/rejuvenor-geo/data/chrome_profile; chmod 600 ~/rejuvenor-geo/data/chatgpt_state.json
 ```
 
 수집기는 실행할 때마다 쿠키를 주입하고, 끝나면 갱신된 쿠키를 같은 파일에 다시 저장해 로그인 수명을 연장합니다. 로그인이 풀리면(`LoginRequired`) 이 2단계만 반복하면 됩니다.
@@ -83,9 +83,9 @@ chmod 700 ~/rejuvinol-geo/data ~/rejuvinol-geo/data/chrome_profile; chmod 600 ~/
 ```cron
 # collect 의 짝수/홀수 판정은 코드가 KST로 계산하므로 서버 시간대와 무관합니다.
 # daily·weekly 시각은 서버 시간대 기준이므로 UTC 서버면 9시간 빼서 적으세요(date 로 확인).
-0 * * * *    /home/<계정>/rejuvinol-geo/scripts/cron_run.sh collect
-30 23 * * *  /home/<계정>/rejuvinol-geo/scripts/cron_run.sh daily
-0 9 * * 1    /home/<계정>/rejuvinol-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
+0 * * * *    /home/<계정>/rejuvenor-geo/scripts/cron_run.sh collect
+30 23 * * *  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh daily
+0 9 * * 1    /home/<계정>/rejuvenor-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 ```
 
 - 로그: `logs/collect.log`, `logs/daily.log`, `logs/weekly.log` (시작·종료 시각과 종료 코드 포함)
@@ -98,7 +98,7 @@ chmod 700 ~/rejuvinol-geo/data ~/rejuvinol-geo/data/chrome_profile; chmod 600 ~/
 설치 직후 순서대로 실행합니다.
 
 ```bash
-cd ~/rejuvinol-geo && .venv/bin/python -m pytest -q
+cd ~/rejuvenor-geo && .venv/bin/python -m pytest -q
 ```
 
 질문 없이 로그인·임시채팅·입력창만 점검(스크린샷: `data/re2omyd/debug/*_preflight.png`):

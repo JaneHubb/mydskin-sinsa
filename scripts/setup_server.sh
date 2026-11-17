@@ -58,7 +58,7 @@ say "6. 스모크 테스트(외부 연동 전부 mock)"
 
 say "7. crontab 항목"
 CRON=$(cat <<CRONEOF
-# rejuvinol-geo (서버 시간대 기준: $(date +%Z))
+# rejuvenor-geo (서버 시간대 기준: $(date +%Z))
 0 * * * *    $ROOT/scripts/cron_run.sh collect
 30 23 * * *  $ROOT/scripts/cron_run.sh daily
 0 9 * * 1    $ROOT/scripts/cron_run.sh weekly --target re2omyd --dry-run
@@ -66,7 +66,7 @@ CRONEOF
 )
 echo "$CRON"
 if [ "${INSTALL_CRON:-0}" = 1 ]; then
-  ( crontab -l 2>/dev/null | grep -v 'rejuvinol-geo\|scripts/cron_run.sh' ; echo "$CRON" ) | crontab -
+  ( crontab -l 2>/dev/null | grep -v 'rejuvenor-geo\|scripts/cron_run.sh' ; echo "$CRON" ) | crontab -
   echo "→ crontab 등록 완료 (crontab -l 로 확인)"
 else
   echo "→ 등록하려면: INSTALL_CRON=1 bash scripts/setup_server.sh  또는 crontab -e 에 붙여넣기"

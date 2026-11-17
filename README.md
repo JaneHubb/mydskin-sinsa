@@ -1,4 +1,4 @@
-# rejuvinol-geo
+# rejuvenor-geo
 
 마이디피부과 신사점 GEO 자동화(초기 프로젝트명: 리주비놀). 논문 실험에 재사용하는 **멀티 에이전트 코어**(`agents/`)와 **실운영 인프라**(`collector/`, `dashboard/`, `deploy/`)를 폴더 단위로 분리했다. `agents/`는 인프라 폴더를 import하지 않으며, 둘은 `run.py`에서만 조립된다.
 
@@ -82,19 +82,19 @@ pytest tests/test_smoke.py
 Linux/macOS (`crontab -e`). 수집기는 로그인된 브라우저 창이 필요하므로 데스크톱 세션이 있는 PC에서 돌린다.
 
 ```cron
-0 * * * *    /path/to/rejuvinol-geo/scripts/cron_run.sh collect
-30 23 * * *  /path/to/rejuvinol-geo/scripts/cron_run.sh daily
-0 9 * * 1    /path/to/rejuvinol-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
+0 * * * *    /path/to/rejuvenor-geo/scripts/cron_run.sh collect
+30 23 * * *  /path/to/rejuvenor-geo/scripts/cron_run.sh daily
+0 9 * * 1    /path/to/rejuvenor-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 ```
 
 Windows 작업 스케줄러:
 
 ```bash
-schtasks /Create /TN "geo-collect" /SC HOURLY /MO 1 /TR "cmd /c cd /d C:\rejuvinol-geo && python run.py collect"
+schtasks /Create /TN "geo-collect" /SC HOURLY /MO 1 /TR "cmd /c cd /d C:\rejuvenor-geo && python run.py collect"
 ```
 
 ```bash
-schtasks /Create /TN "geo-daily" /SC DAILY /ST 23:30 /TR "cmd /c cd /d C:\rejuvinol-geo && python run.py daily"
+schtasks /Create /TN "geo-daily" /SC DAILY /ST 23:30 /TR "cmd /c cd /d C:\rejuvenor-geo && python run.py daily"
 ```
 
 ### 수집기 최초 준비
