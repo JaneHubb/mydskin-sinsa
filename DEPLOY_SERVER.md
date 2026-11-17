@@ -33,7 +33,7 @@ Chromium 실행이 실패하면 시스템 라이브러리가 없는 것이니 �
 
 ## 2. ChatGPT 로그인 옮기기
 
-로그인은 **화면이 있는 로컬 PC에서 1회** 합니다.
+로그인은 **화면이 있고 Google Chrome이 설치된 로컬 PC에서 1회** 합니다. 스크립트는 설치된 Chrome(`BROWSER_CHANNEL`, 기본 `chrome`)으로 창을 열고 자동화 표시(`navigator.webdriver`, 자동화 배너)를 끕니다. Playwright 기본 Chromium(Chrome for Testing)으로 Google 계정 로그인을 하면 "안전하지 않은 브라우저"로 차단될 수 있습니다.
 
 ```bash
 python scripts/chatgpt_login.py
@@ -126,6 +126,7 @@ scripts/cron_run.sh collect --keyword re2o && tail -20 logs/collect.log
 | 증상 | 원인·조치 |
 |---|---|
 | `QueriesMissing` | 해당 키워드의 `queries.json` 없음(또는 이전 키워드로 생성) → `run.py discover --keyword <키워드>` |
+| Google 로그인 "안전하지 않은 브라우저" | Chrome 미설치로 기본 chromium 으로 폴백된 경우 → 실행 로그의 `브라우저:` 줄 확인, PC에 Google Chrome 설치 후 다시 로그인. 서버에는 Chrome이 없어도 됩니다(쿠키 파일만 사용) |
 | `LoginRequired` | 쿠키 만료 → 2단계 반복 |
 | `SelectorError: 'prompt_input' …` | ChatGPT 화면 구조 변경 → `data/re2omyd/debug/`의 PNG/HTML을 보고 `config/selectors.json` 해당 키에 후보 추가(위에서부터 순서대로 시도) |
 | `TemporaryChatError` | 임시채팅 확인 실패(기록이 계정에 남지 않도록 중단) → `temp_chat_*` 셀렉터 확인 |

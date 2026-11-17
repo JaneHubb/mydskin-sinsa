@@ -832,3 +832,41 @@ def test_trace_names_are_kst(tmp_path, monkeypatch):
     (tmp_path / "t").mkdir()
     (tmp_path / "t" / "cycle_20261101_030000.json").write_text("{}")
     assert weekly_since(tmp_path / "t", datetime(2026, 11, 18, 3, 0, tzinfo=KST)) == "2026-11-01T03:00:00+09:00"
+
+
+# ---------------- 브라우저 채널 · 자동화 표시 제거 ----------------
+class _FakeChromium:
+    def __init__(self, missing=()):
+        self.calls, self.missing = [], set(missing)
+
+    def launch_persistent_context(self, user_data_dir, **kw):
+        self.calls.append(kw)
+        if kw.get("channel") in self.missing:
+            raise RuntimeError(f"Chromium distribution '{kw['channel']}' is not found at /opt/google/chrome/chrome\nRun ...")
+        return "ctx"
+
+
+@pytest.mark.parametrize("env, missing, expect_channel, n_calls", [
+    (None, (), "chrome", 1),                 # 기본값 chrome
+    ("msedge", (), "msedge", 1),
+    (None, ("chrome",), "chromium", 2),      # Chrome 미설치 서버 → 기본 chromium 폴백
+    ("chromium", (), "chromium", 1),         # 처음부터 기본 chromium
+])
+def test_browser_channel_and_stealth(monkeypatch, caplog, env, missing, expect_channel, n_calls):
+    from types import SimpleNamespace
+
+    from collector.browser import launch_persistent
+
+    if env is None:
+        monkeypatch.delenv("BROWSER_CHANNEL", raising=False)
+    else:
+        monkeypatch.setenv("BROWSER_CHANNEL", env)
+    fake = _FakeChromium(missing)
+    with caplog.at_level("WARNING", logger="geo.collector"):
+        ctx, used = launch_persistent(SimpleNamespace(chromium=fake), "/tmp/profile", headless=True)
+    assert (ctx, used, len(fake.calls)) == ("ctx", expect_channel, n_calls)
+    for kw in fake.calls:  # 모든 시도에 자동화 표시 제거 옵션
+        assert kw["args"] == ["--disable-blink-features=AutomationControlled"]
+        assert kw["ignore_default_args"] == ["--enable-automation"] and kw["headless"] is True
+    assert ("channel" in fake.calls[-1]) == (expect_channel != "chromium")
+    assert ("폴백" in caplog.text) == bool(missing)

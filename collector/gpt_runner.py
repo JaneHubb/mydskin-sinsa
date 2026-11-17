@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from .browser import launch_persistent
+
 KST = timezone(timedelta(hours=9))
 log = logging.getLogger("geo.collector")
 
@@ -77,6 +79,7 @@ class GptRunner:
         self.answer_timeout_s, self.find_timeout_s, self.poll_s = answer_timeout_s, find_timeout_s, poll_s
         self.pause_range_s, self.require_temporary_chat = pause_range_s, require_temporary_chat
         self.used: dict[str, str] = {}  # 키 → 실제로 매칭된 셀렉터(Raw JSON에 기록)
+        self.channel: str | None = None  # 실제 사용한 브라우저 채널(chrome / chromium)
         self._pw = self._ctx = None
 
     # ----- 브라우저 -----
@@ -85,9 +88,8 @@ class GptRunner:
 
         self.user_data_dir.mkdir(parents=True, exist_ok=True)
         self._pw = sync_playwright().start()
-        self._ctx = self._pw.chromium.launch_persistent_context(
-            str(self.user_data_dir), headless=self.headless, locale="ko-KR", timezone_id="Asia/Seoul",
-            viewport={"width": 1280, "height": 900})
+        self._ctx, self.channel = launch_persistent(self._pw, self.user_data_dir, self.headless)
+        log.info("브라우저 채널: %s", self.channel)
         if self.storage_state and Path(self.storage_state).exists():
             # OS가 달라 프로필 쿠키를 복호화하지 못하는 경우를 위해, 내보낸 로그인 쿠키를 주입한다.
             cookies = json.loads(Path(self.storage_state).read_text(encoding="utf-8")).get("cookies", [])
@@ -272,7 +274,7 @@ class GptRunner:
         run_id = f"{now.strftime('%Y%m%dT%H%M%S')}_{slug}"
         raw = {"run_id": run_id, "ts": now.isoformat(timespec="seconds"), "brand": unit["brand"],
                "keyword": unit["keyword"], "category": unit["category"], "temporary_chat": session["temporary_chat"],
-               "selectors_used": dict(self.used), "turns": turns}
+               "selectors_used": dict(self.used), "browser_channel": self.channel, "turns": turns}
         out = self.raw_dir / now.strftime("%Y-%m-%d") / f"{run_id}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -292,6 +294,7 @@ def preflight(runner: GptRunner) -> dict:
         report["url"] = getattr(page, "url", "")
         report["title"] = page.title() if hasattr(page, "title") else ""
         report["selectors_used"] = dict(runner.used)
+        report["browser_channel"] = runner.channel
         report["screenshot"] = runner._dump(page, "preflight") + ".png"
         return report
     finally:
