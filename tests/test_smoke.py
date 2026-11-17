@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -296,7 +296,8 @@ def test_end_to_end(env):
     result = pipe.weekly_cycle(state["findings"])
     assert result["status"] == "published" and result["decision"] == "PASS" and result["rejections"] == 2
     w = result["diagnosis"]["weaknesses"]
-    assert len(w) == 1 and w[0]["citation_rate"] == pytest.approx(1 / 3, abs=1e-3)  # 수치는 수집 데이터로 덮어씀
+    # 수치는 수집 데이터로 덮어씀. 세션 단위: 3턴 대화 중 1턴이라도 인용 → 세션 인용률 1.0
+    assert len(w) == 1 and w[0]["citation_rate"] == 1.0 and w[0]["mention_rate"] == 1.0
     assert result["plan"]["priority_targets"] == [
         {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F003"]}]
     gates = [a["gate"] for a in result["attempts"]]
@@ -322,7 +323,8 @@ def test_end_to_end(env):
                     day=f"{now:%Y-%m-%d}")
     assert sorted(n.split("_")[0] for n, _ in drive.uploads) == ["parsed", "raw"] and drive.uploads[0][1] == "FOLDER"
     html = (tmp / "reports" / "dashboard" / "index.html").read_text(encoding="utf-8")
-    assert "chart.umd" in html and "리주비놀" in html and "__DATA__" not in html and '"n": 3' in html
+    assert "chart.umd" in html and "리주비놀" in html and "__DATA__" not in html
+    assert '"n": 1, "turns": 3' in html and '"unit": "session"' in html  # 대화 1세션 = 3턴
     assert (tmp / "dash" / "index.html").read_text(encoding="utf-8") == html and dash_git.count("push") == 1
     assert run_daily(config_dir=cfg, data_dir=data, reports_dir=tmp / "reports", drive=drive, dashboard_repo=dash_repo,
                      day=f"{now:%Y-%m-%d}")["uploaded"] == []  # 중복 업로드 없음
@@ -716,3 +718,117 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     with pytest.raises(QueriesMissing, match="re2o"):
         collect_once(config_dir=cfg, data_dir=tmp_path / "d", runner=None, keyword="re2o",
                      brand={"brand": "b", "brand_aliases": [], "brand_domains": []})
+
+
+# ---------------- 세션 단위 집계 · 주간 구간(수집 공백) ----------------
+def _row(run_id, ti, ts, kw="re2o", cat="병원 추천", **kv):
+    base = {"run_id": run_id, "turn_index": ti, "ts": ts, "day": ts[:10], "brand": "b", "keyword": kw, "category": cat,
+            "question": f"q{ti}", "is_followup": int(ti > 0), "cited": 0, "cited_in_thinking": 0, "mentioned": 0,
+            "recommended": 0, "rank": None, "competitors": [], "source_domains": [], "suggested_followups": [], "raw_path": ""}
+    return {**base, **kv}
+
+
+def test_dashboard_rates_are_per_session():
+    rows = [  # 세션 A: 후속 질문에서만 추천(2위) / 세션 B: 아무것도 없음
+        _row("A", 0, "2026-11-18T10:00:00+09:00", competitors=["X의원"]),
+        _row("A", 1, "2026-11-18T10:00:00+09:00", recommended=1, mentioned=1, rank=2, competitors=["X의원", "Y피부과"]),
+        _row("A", 2, "2026-11-18T10:00:00+09:00", cited=1, cited_in_thinking=1),
+        _row("B", 0, "2026-11-18T12:00:00+09:00"), _row("B", 1, "2026-11-18T12:00:00+09:00"),
+    ]
+    d = storage.dashboard_data_from_rows(rows)
+    assert d["overall"] == {"n": 2, "turns": 5, "citation_rate": 0.5, "recommendation_rate": 0.5, "mention_rate": 0.5}
+    assert d["competitors"] == [("X의원", 1), ("Y피부과", 1)]  # 같은 대화의 중복 노출은 1번
+    assert d["recent"][1]["question"] == "q0" and d["recent"][1]["rank"] == 2 and d["recent"][1]["turns"] == 3
+    # 턴 단위 원시 데이터는 DB에 그대로
+    conn = storage.connect(":memory:")
+    storage.insert_rows(conn, rows)
+    assert conn.execute("SELECT COUNT(*) FROM results").fetchone()[0] == 5
+
+
+def test_weekly_window_tolerates_missing_days(tmp_path):
+    from collector.storage import summarize, weekly_since, window_info
+
+    now = datetime(2026, 11, 18, 3, 0, tzinfo=KST)
+    since = weekly_since(tmp_path / "none", now)
+    assert since == "2026-11-11T03:00:00+09:00"  # 직전 실행 기록 없음 → 최근 7일
+    conn = storage.connect(tmp_path / "geo.db")
+    s, p = summarize(conn, since)  # 표본 0건이어도 에러 없이 빈 결과
+    assert (s, p) == ([], []) and window_info(conn, since, now.isoformat())["sessions"] == 0
+    # 7일 중 11/12, 11/16 이틀만 수집(나머지 공백) + 구간 밖(11/09) 데이터
+    storage.insert_rows(conn, [
+        _row("old", 0, "2026-11-09T10:00:00+09:00", cited=1),
+        _row("a", 0, "2026-11-12T10:00:00+09:00", recommended=1, mentioned=1, rank=1),
+        _row("a", 1, "2026-11-12T10:00:00+09:00"),
+        _row("b", 0, "2026-11-16T11:00:00+09:00", kw="스킨보톡스", cat="가격·비용"),
+    ])
+    s, _ = summarize(conn, since)
+    assert sorted((x["keyword"], x["n"], x["recommendation_rate"]) for x in s) == [("re2o", 1, 1.0), ("스킨보톡스", 1, 0.0)]
+    info = window_info(conn, since, now.isoformat())
+    assert info["sessions"] == 2 and info["turns"] == 3 and info["days_with_data"] == 2
+    assert "2026-11-13" in info["missing_days"] and "2026-11-12" not in info["missing_days"]
+    # 직전 주간 실행이 10일 전이면 그 이후 전부(11/08~)를 읽는다
+    (tmp_path / "traces").mkdir()
+    (tmp_path / "traces" / "cycle_20261108_030000.json").write_text("{}")
+    since2 = weekly_since(tmp_path / "traces", now)
+    assert since2.startswith("2026-11-08T03:00") and len(summarize(conn, since2)[0]) == 2
+    assert window_info(conn, since2, now.isoformat())["sessions"] == 3
+
+    # 파이프라인: 표본 0건 + 감사 항목 없음 → 에러 없이 no_data, 구간 정보 기록
+    empty = storage.connect(tmp_path / "empty.db")
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "site_profile.json").write_text(json.dumps({"brand": "b"}))
+    for n in ("brand_facts.json", "edit_rules.json"):
+        (cfg / n).write_text("{}")
+    pipe = GeoPipeline(llm=MockLLM({}), config_dir=cfg, repo=None, publisher=None,
+                       summary_provider=lambda: summarize(empty, since),
+                       window_provider=lambda: window_info(empty, since, now.isoformat()))
+    r = pipe.weekly_cycle([])
+    assert r["status"] == "no_data" and r["data_window"]["sessions"] == 0 and len(r["data_window"]["missing_days"]) == 8
+
+
+@pytest.mark.parametrize("tz, weekly, skip, daily", [
+    ("Asia/Seoul", "0 3 * * 3", "0 0-2,4-23 * * 3", "30 23 * * *"),
+    ("UTC", "0 18 * * 2", "0 0-17,19-23 * * 2", "30 14 * * *"),   # KST 수 03:00 = UTC 화 18:00
+])
+def test_cron_schedule_kst_conversion(tz, weekly, skip, daily):
+    import os
+    import subprocess
+    import sys
+
+    out = subprocess.run([sys.executable, str(ROOT / "scripts" / "cron_schedule.py"), "/srv/geo"], capture_output=True,
+                         text=True, env={**os.environ, "TZ": tz}, check=True).stdout.splitlines()
+    jobs = [l for l in out if not l.startswith("#")]
+    assert f"{weekly}  /srv/geo/scripts/cron_run.sh weekly --target re2omyd --dry-run" in jobs
+    assert f"{skip}  /srv/geo/scripts/cron_run.sh collect" in jobs  # weekly 시각 1슬롯만 collect 제외
+    assert f"{daily}  /srv/geo/scripts/cron_run.sh daily" in jobs
+    # 일주일 168시간 중 collect 는 정확히 167번
+    hours = 0
+    for l in jobs:
+        if l.endswith(" collect"):
+            m, h, _, _, dow = l.split()[:5]
+            expand = lambda f, n: n if f == "*" else sum((list(range(int(a.split("-")[0]), int(a.split("-")[-1]) + 1))
+                                                          for a in f.split(",")), [])
+            hours += len(expand(h, list(range(24)))) * len(expand(dow, list(range(7))))
+    assert hours == 167
+
+
+def test_trace_names_are_kst(tmp_path, monkeypatch):
+    """주간 실행 기록 파일명은 서버 시간대(UTC 등)와 무관하게 KST이고, weekly_since 가 그대로 KST로 읽는다."""
+    import time
+
+    from agents.pipeline import trace_name
+    from collector.storage import weekly_since
+
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        utc_now = datetime(2026, 11, 17, 18, 0, tzinfo=timezone.utc)   # = KST 11/18 03:00
+        assert trace_name(utc_now) == "cycle_20261118_030000.json"
+        assert trace_name().startswith("cycle_" + datetime.now(KST).strftime("%Y%m%d_%H"))
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t" / "cycle_20261101_030000.json").write_text("{}")
+    assert weekly_since(tmp_path / "t", datetime(2026, 11, 18, 3, 0, tzinfo=KST)) == "2026-11-01T03:00:00+09:00"

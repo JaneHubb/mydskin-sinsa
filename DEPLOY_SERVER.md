@@ -81,13 +81,15 @@ chmod 700 ~/rejuvenor-geo/data ~/rejuvenor-geo/data/chrome_profile; chmod 600 ~/
 `setup_server.sh`가 절대 경로가 채워진 항목을 출력합니다. `INSTALL_CRON=1 bash scripts/setup_server.sh`로 바로 등록하거나 `crontab -e`에 붙여 넣습니다.
 
 ```cron
-# collect 의 짝수/홀수 판정은 코드가 KST로 계산하므로 서버 시간대와 무관합니다.
-# daily·weekly 시각은 서버 시간대 기준이므로 UTC 서버면 9시간 빼서 적으세요(date 로 확인).
-0 * * * *    /home/<계정>/rejuvenor-geo/scripts/cron_run.sh collect
+# 서버가 KST일 때의 예 (setup_server.sh 가 서버 시간대에 맞춰 자동 변환해 출력합니다)
+0 * * * 0-2,4-6  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh collect
+0 0-2,4-23 * * 3  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh collect
+0 3 * * 3  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 30 23 * * *  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh daily
-0 9 * * 1    /home/<계정>/rejuvenor-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 ```
 
+- **weekly는 매주 수요일 03:00(KST)**에 돌고, 그 1시간은 collect를 비워 둡니다(수집 167회/주). UTC 서버라면 `0 18 * * 2`처럼 자동 변환된 줄이 출력됩니다. 변환은 `scripts/cron_schedule.py`가 하며, collect의 짝/홀수 키워드 판정은 코드가 KST로 계산하므로 서버 시간대와 무관합니다.
+- weekly는 최근 7일(직전 weekly 실행이 더 오래됐으면 그 이후 전부)의 수집분을 읽습니다. 수집이 빠진 날이 있어도 모인 표본만으로 진행하고, 공백 날짜는 결과의 `data_window.missing_days`에 남습니다.
 - 로그: `logs/collect.log`, `logs/daily.log`, `logs/weekly.log` (시작·종료 시각과 종료 코드 포함)
 - 앞 회차가 아직 돌고 있으면 이번 회차는 건너뜁니다(`flock`).
 - cron에는 PATH가 거의 없으므로 `claude`는 `.env`의 `CLAUDE_CLI_PATH`에 절대 경로로 넣습니다.

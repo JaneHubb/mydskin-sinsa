@@ -153,18 +153,28 @@ def main() -> None:
     profile = json.loads((cfg / "site_profile.json").read_text(encoding="utf-8"))
     repo = _repo(profile["source_repo"], required=not a.dry_run)
 
-    def summary():
-        conn = storage.connect(data / "geo.db")
+    now = datetime.now(KST)
+    since = storage.weekly_since(data / "traces", now)  # 최근 7일, 직전 주간 실행이 더 오래됐으면 그 이후 전부
+
+    def _with_db(fn):
+        conn = storage.connect(data / "geo.db")  # 수집 전이면 빈 DB → 표본 0으로 진행
         try:
-            return storage.summarize(conn, (datetime.now(KST) - timedelta(days=7)).strftime("%Y-%m-%d"))
+            return fn(conn)
         finally:
             conn.close()
 
+    def summary():
+        return _with_db(lambda c: storage.summarize(c, since))
+
+    def window():
+        return _with_db(lambda c: storage.window_info(c, since, now.isoformat()))
+
     pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=repo, publisher=_publisher(profile, repo, a.dry_run, site_id),
-                       summary_provider=summary, trace_dir=data / "traces", strict_omission_check=a.strict_omission_check)
+                       summary_provider=summary, window_provider=window, trace_dir=data / "traces",
+                       strict_omission_check=a.strict_omission_check)
     audit = json.loads((cfg / "audit.json").read_text(encoding="utf-8"))["findings"] if (cfg / "audit.json").exists() else None
     r = pipe.weekly_cycle(audit)
-    print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "publish")},
+    print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "data_window", "publish")},
                      ensure_ascii=False, indent=2))
 
 

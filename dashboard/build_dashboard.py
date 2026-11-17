@@ -17,16 +17,16 @@ def _sample_conn(brand: str, days: int = 14) -> sqlite3.Connection:
     """수집 데이터가 아직 없을 때 화면 확인용 예시(메모리 DB, 실제 DB에는 쓰지 않음)."""
     conn = storage.connect(":memory:")
     rnd = random.Random(7)
-    cats = ["정보 탐색", "비교·추천", "가격·예약", "부작용·주의", "지역·접근성"]
+    cats = ["정보 탐색", "비교·선택", "가격·비용", "부작용·주의", "병원 추천"]
     rows = []
     for d in range(days):
         ts = (datetime.now(KST) - timedelta(days=days - 1 - d)).replace(hour=10).isoformat(timespec="seconds")
         for i in range(6):
-            rec = rnd.random() < 0.2 + d * 0.02
-            rows.append({"run_id": f"sample{d}", "turn_index": i, "ts": ts, "day": ts[:10], "brand": brand,
-                         "keyword": brand, "category": cats[(d + i) % len(cats)], "question": "(샘플) 예시 질문",
-                         "is_followup": int(i % 3 != 0), "cited": int(rnd.random() < 0.1 + d * 0.015),
-                         "cited_in_thinking": 0, "mentioned": int(rec or rnd.random() < 0.25), "recommended": int(rec),
+            rec = rnd.random() < 0.06 + d * 0.012  # 턴 확률(세션 단위 비율이 현실적인 범위가 되도록)
+            rows.append({"run_id": f"sample{d}-{i // 3}", "turn_index": i % 3, "ts": ts, "day": ts[:10], "brand": brand,
+                         "keyword": ("re2o", "스킨보톡스")[i // 3], "category": cats[(d + i // 3) % len(cats)], "question": "(샘플) 예시 질문",
+                         "is_followup": int(i % 3 != 0), "cited": int(rnd.random() < 0.03 + d * 0.01),
+                         "cited_in_thinking": 0, "mentioned": int(rec or rnd.random() < 0.1), "recommended": int(rec),
                          "rank": rnd.choice([1, 2, 3]) if rec else None,
                          "competitors": rnd.sample(["경쟁 A", "경쟁 B", "경쟁 C", "경쟁 D", "경쟁 E"], 2),
                          "source_domains": [], "suggested_followups": [], "raw_path": ""})

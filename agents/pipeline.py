@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -65,6 +65,14 @@ def run_revision_loop(*, plan: Plan, files: dict[str, str], brand_facts: dict, e
     return RevisionResult("FAIL", max_rejections, patches, {}, attempts)
 
 
+KST = timezone(timedelta(hours=9))
+
+
+def trace_name(now: datetime | None = None) -> str:
+    """주간 실행 기록 파일명. 서버 시간대와 무관하게 KST(collector.storage.weekly_since 가 KST로 읽는다)."""
+    return (now or datetime.now(KST)).astimezone(KST).strftime("cycle_%Y%m%d_%H%M%S.json")
+
+
 def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
     """감사의 site_fact_mismatch를 진단 항목으로 바꾼다(LLM 미사용). 노출 지표가 아니라 사실 정합성 문제라
     비율은 측정값이 아님(표본 0)을 summary에 명시한다."""
@@ -82,9 +90,11 @@ def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
 class GeoPipeline:
     def __init__(self, *, llm, config_dir: str | Path, repo, publisher,
                  summary_provider: Callable[[], tuple[list[dict], list[dict]]] | None = None,
+                 window_provider: Callable[[], dict] | None = None,
                  trace_dir: str | Path | None = None, strict_omission_check: bool = False, max_rejections: int = 2):
         self.config_dir = Path(config_dir)
         self.repo, self.publisher, self.summary_provider = repo, publisher, summary_provider
+        self.window_provider = window_provider  # 분석 구간 표본 현황(수집 공백 포함) 기록용
         self.trace_dir = Path(trace_dir) if trace_dir else None
         self.strict_omission_check, self.max_rejections = strict_omission_check, max_rejections
         self.query_agent = QueryDiscoveryAgent(llm)
@@ -115,11 +125,12 @@ class GeoPipeline:
     def weekly_cycle(self, audit_findings: list[dict] | None = None) -> dict:
         profile, facts, rules = self._cfg("site_profile.json"), self._cfg("brand_facts.json"), self._cfg("edit_rules.json")
         summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
+        window = self.window_provider() if self.window_provider else None
         weaknesses = self.diagnosis_agent.run(summary, competitors).weaknesses if summary else []
         weaknesses += fact_weaknesses(audit_findings or [], profile["brand"])  # 사실 불일치는 항상 최우선 입력
         diagnosis = Diagnosis(weaknesses=weaknesses)
         if not summary and not weaknesses:
-            return {"status": "no_data"}
+            return {"status": "no_data", "data_window": window}
         if not diagnosis.weaknesses:
             return {"status": "no_weakness", "diagnosis": diagnosis.model_dump()}
         plan = self.orchestrator.plan(diagnosis, profile, facts, audit_findings)
@@ -129,7 +140,7 @@ class GeoPipeline:
         rev = run_revision_loop(plan=plan, files=files, brand_facts=facts, edit_rules=rules, site_profile=profile,
                                 strategy=self.strategy, orchestrator=self.orchestrator,
                                 max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check)
-        result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary),
+        result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
                   "diagnosis": diagnosis.model_dump(), "plan": plan.model_dump(),
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
         if rev.decision == "PASS":  # 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).
@@ -139,6 +150,6 @@ class GeoPipeline:
             result.update(status=status, publish=pub.to_dict())
         if self.trace_dir:
             self.trace_dir.mkdir(parents=True, exist_ok=True)
-            name = datetime.now().strftime("cycle_%Y%m%d_%H%M%S.json")
+            name = trace_name()
             (self.trace_dir / name).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         return result

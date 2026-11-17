@@ -57,13 +57,7 @@ say "6. 스모크 테스트(외부 연동 전부 mock)"
 .venv/bin/python -m pytest -q tests/test_smoke.py
 
 say "7. crontab 항목"
-CRON=$(cat <<CRONEOF
-# rejuvenor-geo (서버 시간대 기준: $(date +%Z))
-0 * * * *    $ROOT/scripts/cron_run.sh collect
-30 23 * * *  $ROOT/scripts/cron_run.sh daily
-0 9 * * 1    $ROOT/scripts/cron_run.sh weekly --target re2omyd --dry-run
-CRONEOF
-)
+CRON=$(python3 scripts/cron_schedule.py "$ROOT")
 echo "$CRON"
 if [ "${INSTALL_CRON:-0}" = 1 ]; then
   ( crontab -l 2>/dev/null | grep -v 'rejuvenor-geo\|scripts/cron_run.sh' ; echo "$CRON" ) | crontab -

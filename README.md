@@ -56,6 +56,8 @@ pytest tests/test_smoke.py
 | 키워드 `re2o` | KST 짝수 시각 수집 → 수정 대상 `re2omyd` (re2omyd.com, `re2omyd-admin/webroot`, GitHub Pages) |
 | 키워드 `스킨보톡스` | KST 홀수 시각 수집 → 수정 대상 `sinsa` (mydcompany.cafe24.com/sinsa/, `skin-botox.html` 중심). 소스 레포·SFTP 미연결: `discover`·`collect`·`dashboard`만 가능 |
 
+대시보드·주간 진단의 인용률·추천률·언급률은 **대화 세션(메인 질문 + 후속 질문 묶음) 단위**다. 세션 중 한 번이라도 인용/추천/언급되면 1, 순위는 그 세션의 최고 순위. DB에는 턴 단위 원시 행이 그대로 남는다.
+
 인용 판정 도메인은 `re2omyd.com`과 `mydcompany.cafe24.com/sinsa`(경로 한정) 둘 다 브랜드로 센다. 언급은 답변 전체, 추천 순위는 추천 목록 항목 1개 단위로 판정하며, 판정 근거는 `parsed/*.jsonl`의 `brand_match`에 남는다.
 
 ## 실행
@@ -69,7 +71,7 @@ pytest tests/test_smoke.py
 | `python run.py collect [--keyword re2o]` | 매시 | X | 생략 시 KST 짝수 시각=`re2o`, 홀수 시각=`스킨보톡스`. 임시채팅 질의 → Raw JSON → 파싱 → SQLite/JSONL |
 | `python run.py daily` | 1일 | X | 대시보드 빌드 + (설정된 경우만) Drive 업로드·대시보드 레포 푸시 |
 | `python run.py collect --preflight` | 설치 직후 | X | 질문 없이 로그인·임시채팅·셀렉터 점검 |
-| `python run.py weekly --target re2omyd --dry-run` | 1주 | O | 진단 → 플랜 → diff → 독립 검수 → `reports/dry_run/`에 패치만 생성(배포 없음) |
+| `python run.py weekly --target re2omyd --dry-run` | 수 03:00 | O | 진단 → 플랜 → diff → 독립 검수 → `reports/dry_run/`에 패치만 생성(배포 없음) |
 | `python run.py weekly --target re2omyd` | 1주 | O | 위와 같고 검수 통과분을 실제 커밋·푸시·배포 |
 | `python run.py dashboard [--sample]` | 수시 | X | 두 사이트 수집 데이터를 합쳐 `reports/dashboard/index.html` 로컬 빌드(`--sample`: 수집 데이터가 없으면 샘플 표시) |
 
@@ -82,9 +84,11 @@ pytest tests/test_smoke.py
 Linux/macOS (`crontab -e`). 수집기는 로그인된 브라우저 창이 필요하므로 데스크톱 세션이 있는 PC에서 돌린다.
 
 ```cron
-0 * * * *    /path/to/rejuvenor-geo/scripts/cron_run.sh collect
+# KST 서버 기준. 다른 시간대면 `python3 scripts/cron_schedule.py $(pwd)` 출력(자동 변환)을 쓴다.
+0 * * * 0-2,4-6  /path/to/rejuvenor-geo/scripts/cron_run.sh collect
+0 0-2,4-23 * * 3  /path/to/rejuvenor-geo/scripts/cron_run.sh collect
+0 3 * * 3  /path/to/rejuvenor-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 30 23 * * *  /path/to/rejuvenor-geo/scripts/cron_run.sh daily
-0 9 * * 1    /path/to/rejuvenor-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 ```
 
 Windows 작업 스케줄러:

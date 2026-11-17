@@ -9,7 +9,7 @@ import posixpath
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -174,7 +174,7 @@ class DryRunPublisher:
             base = p.rsplit("/", 1)[-1]
             if any(fnmatch.fnmatch(p if "/" in pat else base, pat) for pat in self.profile.get("protected_files", [])):
                 raise ProtectedFileError(f"보호 파일은 배포할 수 없습니다: {f}")
-        out = self.out_dir / datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = self.out_dir / datetime.now(timezone(timedelta(hours=9))).strftime("%Y%m%d_%H%M%S")  # KST
         res = PublishResult(mode="dry_run", ok=True)
         diffs = []
         for rel, new in changes.items():

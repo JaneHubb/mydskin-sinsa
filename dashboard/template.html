@@ -45,14 +45,14 @@ td.wrap{white-space:normal;min-width:200px}
 <section class="grid2">
   <div class="card"><h2>일별 추이 (%)</h2><div class="chart"><canvas id="trend" role="img" aria-label="일별 인용률·추천률·언급률 추이"></canvas></div>
     <details><summary>표로 보기</summary><div class="scroll"><table id="trendTable"></table></div></details></div>
-  <div class="card"><h2>함께 추천된 경쟁사 (횟수)</h2><div class="chart"><canvas id="comp" role="img" aria-label="경쟁사 노출 횟수"></canvas></div></div>
+  <div class="card"><h2>함께 추천된 경쟁사 (세션 수)</h2><div class="chart"><canvas id="comp" role="img" aria-label="경쟁사 노출 횟수"></canvas></div></div>
 </section>
 <section class="grid2">
   <div class="card"><h2>수정 필요 항목 (온보딩 점검)</h2><div class="scroll"><table id="findings"></table></div></div>
   <div class="card"><h2>최근 주간 사이클</h2><div id="cycle"></div><h2 style="margin-top:16px">브랜드 팩트</h2><dl class="kv" id="facts"></dl></div>
 </section>
 <section class="card" style="margin-bottom:12px"><h2>키워드 · 카테고리별</h2><div class="scroll"><table id="seg"></table></div></section>
-<section class="card"><h2>최근 수집</h2><div class="scroll"><table id="recent"></table></div></section>
+<section class="card"><h2>최근 대화 세션</h2><div class="scroll"><table id="recent"></table></div></section>
 </main>
 <script id="data" type="application/json">__DATA__</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
@@ -64,7 +64,7 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const METRICS = [['citation_rate', '인용률', '--s1'], ['recommendation_rate', '추천률', '--s2'], ['mention_rate', '언급률', '--s3']];
 
 document.getElementById('title').textContent = (D.brand ? D.brand + ' ' : '') + 'GEO 대시보드';
-document.getElementById('sub').textContent = `최근 ${D.days}일 · ChatGPT 응답 ${D.overall.n}건${D.sample ? '(샘플)' : ''} · 갱신 ${D.generated_at}`;
+document.getElementById('sub').textContent = `최근 ${D.days}일 · ChatGPT 대화 ${D.overall.n}세션(질문 턴 ${D.overall.turns})${D.sample ? ' · 샘플' : ''} · 비율 기준: 대화 세션(메인+후속 중 1번이라도) · 갱신 ${D.generated_at}`;
 document.getElementById('sampleBanner').hidden = !D.sample;
 const C = D.context || {};
 
@@ -73,7 +73,7 @@ for (const [k, label, color] of METRICS) {
   const t = el('div', null, 'card tile'), l = el('div', null, 'label'), sw = el('i');
   sw.style.background = css(color); l.append(sw, label); t.append(l, el('div', pct(D.overall[k]), 'value')); tiles.append(t);
 }
-{ const t = el('div', null, 'card tile'); t.append(el('div', '표본 수', 'label'), el('div', String(D.overall.n), 'value')); tiles.append(t); }
+{ const t = el('div', null, 'card tile'); t.append(el('div', '대화 세션', 'label'), el('div', String(D.overall.n), 'value')); tiles.append(t); }
 
 function table(id, head, rows) {
   const tb = document.getElementById(id);
@@ -81,9 +81,9 @@ function table(id, head, rows) {
   const tr = el('tr'); head.forEach(([h, c]) => tr.append(el('th', h, c))); tb.append(tr);
   rows.forEach(r => { const row = el('tr'); r.forEach((v, i) => row.append(el('td', v, head[i][1]))); tb.append(row); });
 }
-table('trendTable', [['날짜'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['표본', 'num']],
+table('trendTable', [['날짜'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['세션', 'num']],
   D.trend.map(t => [t.day, pct(t.citation_rate), pct(t.recommendation_rate), pct(t.mention_rate), String(t.n)]));
-table('seg', [['키워드'], ['카테고리'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['표본', 'num']],
+table('seg', [['키워드'], ['카테고리'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['세션', 'num']],
   D.by_segment.map(s => [s.keyword, s.category, pct(s.citation_rate), pct(s.recommendation_rate), pct(s.mention_rate), String(s.n)]));
 const SEV = {high: ['높음', '--crit'], medium: ['보통', '--warn'], low: ['낮음', '--muted']};
 {
@@ -107,8 +107,8 @@ const SEV = {high: ['높음', '--crit'], medium: ['보통', '--warn'], low: ['�
   [['검증 팩트', ft.total ?? '–'], ['정본 확정', ft.canonical ?? '–'], ['사람 확인 필요', ft.needs_review ?? '–']].forEach(([k, v]) => fx.append(el('dt', k), el('dd', String(v))));
 }
 const yn = v => v ? '예' : '–';
-table('recent', [['시각'], ['키워드'], ['카테고리'], ['질문', 'q'], ['인용'], ['추천'], ['순위', 'num'], ['언급']],
-  D.recent.map(r => [r.ts.slice(0, 16).replace('T', ' '), r.keyword, r.category, r.question, yn(r.cited), yn(r.recommended), r.rank ? String(r.rank) : '–', yn(r.mentioned)]));
+table('recent', [['시각'], ['키워드'], ['카테고리'], ['메인 질문', 'q'], ['턴', 'num'], ['인용'], ['추천'], ['최고 순위', 'num'], ['언급']],
+  D.recent.map(r => [r.ts.slice(0, 16).replace('T', ' '), r.keyword, r.category, r.question, String(r.turns), yn(r.cited), yn(r.recommended), r.rank ? String(r.rank) : '–', yn(r.mentioned)]));
 
 if (window.Chart) {
   Chart.defaults.color = css('--ink2'); Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
