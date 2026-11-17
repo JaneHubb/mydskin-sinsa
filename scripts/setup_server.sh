@@ -59,8 +59,8 @@ say "6. 스모크 테스트(외부 연동 전부 mock)"
 say "7. crontab 항목"
 CRON=$(cat <<CRONEOF
 # rejuvinol-geo (서버 시간대 기준: $(date +%Z))
-0 */2 * * *  $ROOT/scripts/cron_run.sh collect --target re2omyd
-30 23 * * *  $ROOT/scripts/cron_run.sh daily --target re2omyd
+0 * * * *    $ROOT/scripts/cron_run.sh collect
+30 23 * * *  $ROOT/scripts/cron_run.sh daily
 0 9 * * 1    $ROOT/scripts/cron_run.sh weekly --target re2omyd --dry-run
 CRONEOF
 )
@@ -72,4 +72,4 @@ else
   echo "→ 등록하려면: INSTALL_CRON=1 bash scripts/setup_server.sh  또는 crontab -e 에 붙여넣기"
 fi
 
-say "완료. 다음: .env 채우기 → 로그인 쿠키 복사 → '.venv/bin/python run.py collect --target re2omyd --preflight'"
+say "완료. 다음: .env 채우기 → 로그인 쿠키 복사 → '.venv/bin/python run.py collect --preflight'"

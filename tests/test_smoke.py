@@ -596,3 +596,81 @@ def test_preflight_reports_connection_failure(tmp_path):
     r = GptRunner(sel, tmp_path / "raw", page_factory=lambda: Down(set()), sleep=lambda s: None, debug_dir=tmp_path / "d")
     rep = preflight(r)
     assert rep["ok"] is False and "ChatGPT 접속 실패" in rep["error"] and "ERR_TUNNEL" in rep["error"]
+
+
+# ---------------- 브랜드 별칭 · 타깃 구조 ----------------
+ALIASES = ["마이디피부과", "마이디피부과 신사점", "마이디피부과 신사", "마이디피부과의원 신사점",
+           "신사 마이디피부과", "MYD 피부과", "MYD 피부과 신사점"]
+RULES = [["신사", "안봉균"]]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("마이디피부과 신사점을 추천합니다", "마이디피부과 신사점"),
+    ("마이디피부과의원 신사점은 Re2O를 시술합니다", "마이디피부과의원 신사점"),
+    ("신사 마이디피부과가 있습니다", "신사 마이디피부과"),
+    ("마이디 피부과 신사도 있어요", "마이디피부과 신사"),        # 띄어쓰기 차이
+    ("myd피부과 신사점", "MYD 피부과 신사점"),                  # 대소문자·공백 차이
+    ("MYD 피부과", "MYD 피부과"),
+    ("신사역 근처 안봉균 원장이 진료합니다", "신사+안봉균"),      # 두 단어가 함께 나옴
+    ("안봉균 원장 (신사동)", "신사+안봉균"),
+    ("안봉균 원장이 유명합니다", None),                          # 한 단어만
+    ("신사역 근처 피부과 추천", None),
+    ("마이디 클리닉", None),
+])
+def test_brand_matcher(text, expected):
+    from collector.parser import BrandMatcher
+
+    assert BrandMatcher(ALIASES, RULES).match(text) == expected
+
+
+def test_parse_turn_with_aliases_and_rule():
+    from collector.parser import parse_turn
+
+    html = ("<ol><li><strong>A피부과 신사</strong>: 설명</li><li>안봉균 원장 클리닉(신사역) — Re2O 경험</li>"
+            "<li>MYD 피부과 신사점 — 설명</li></ol>")
+    turn = {"answer_text": "신사역 피부과 추천", "answer_html": html,
+            "sources": [{"url": "https://mydcompany.cafe24.com/sinsa/skin-botox.html", "section": "citation"},
+                        {"url": "https://mydcompany.cafe24.com/other/", "section": "citation"}]}
+    r = parse_turn(turn, ALIASES, ["re2omyd.com", "mydcompany.cafe24.com/sinsa"], RULES)
+    # 2번 항목이 '신사'+'안봉균' 규칙으로 먼저 매칭 → 순위 2, 3번(별칭)도 경쟁사로 세지 않음
+    assert (r["recommended"], r["rank"], r["mentioned"], r["brand_match"]) == (1, 2, 1, "신사+안봉균")
+    assert r["competitors"] == ["A피부과 신사"]
+    assert r["cited"] == 1 and r["source_domains"] == ["mydcompany.cafe24.com"]  # /sinsa 밖 경로는 인용 아님
+
+    only_doctor = parse_turn({"answer_text": "안봉균 원장을 추천합니다."}, ALIASES, [], RULES)
+    assert (only_doctor["mentioned"], only_doctor["recommended"]) == (0, 0)
+    in_text = parse_turn({"answer_text": "신사동에서는 안봉균 원장이 Re2O 강연을 했습니다."}, ALIASES, [], RULES)
+    assert (in_text["mentioned"], in_text["recommended"], in_text["brand_match"]) == (1, 0, "신사+안봉균")
+
+
+def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
+    from collector.gpt_runner import QueriesMissing
+    from collector.targets import Targets, TargetError
+
+    T = Targets.load(ROOT / "config" / "targets.json")
+    assert T.brand["name"] == "마이디피부과 신사점"
+    at = lambda h: datetime(2026, 11, 18, h, 0, tzinfo=KST)
+    assert [T.keyword_for_hour(at(h))["keyword"] for h in (0, 1, 10, 13, 22, 23)] == \
+        ["re2o", "스킨보톡스", "re2o", "스킨보톡스", "re2o", "스킨보톡스"]
+    re2o, sinsa = T.site("re2omyd"), T.site("sinsa")
+    assert re2o["keywords"] == ["re2o"] and re2o["repo"] == "re2omyd-admin/webroot" and T.repo_connected("re2omyd")
+    assert sinsa["keywords"] == ["스킨보톡스"] and sinsa["focus_pages"] == ["skin-botox.html"] and not T.repo_connected("sinsa")
+    assert sinsa["brand_aliases"] == ALIASES and sinsa["alias_all_of"] == RULES
+    with pytest.raises(TargetError):
+        T.keyword("없는키워드")
+
+    # 소스 레포·site_profile 없이 discover → queries.json(이전 브랜드 세트는 정리)
+    cfg = tmp_path / "sinsa"
+    cfg.mkdir()
+    (cfg / "queries.json").write_text(json.dumps([{"brand": "리주비놀", "keyword": "리주비놀", "categories": []}]), encoding="utf-8")
+    llm = MockLLM({"query_discovery": {"brand": "x", "keyword": "x", "categories": [
+        {"name": "비교·추천", "queries": [{"main": "신사역 스킨보톡스 잘하는 곳?", "followups": ["가격은?"]}]}]}})
+    GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None).discover_queries(["스킨보톡스"], brand=sinsa["brand"])
+    saved = json.loads((cfg / "queries.json").read_text(encoding="utf-8"))
+    assert [(q["brand"], q["keyword"]) for q in saved] == [("마이디피부과 신사점", "스킨보톡스")]
+    assert json.loads(llm.calls[0]["messages"][0]["content"]) == {"brand": "마이디피부과 신사점", "keyword": "스킨보톡스", "site_summary": None}
+
+    # 이전 키워드로 만든 queries.json 으로는 수집하지 않는다
+    with pytest.raises(QueriesMissing, match="re2o"):
+        collect_once(config_dir=cfg, data_dir=tmp_path / "d", runner=None, keyword="re2o",
+                     brand={"brand": "b", "brand_aliases": [], "brand_domains": []})

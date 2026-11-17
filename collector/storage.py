@@ -68,12 +68,23 @@ def summarize(conn, since: str | None = None) -> tuple[list[dict], list[dict]]:
     return summary, patterns
 
 
+def load_rows(conn, since: str | None = None) -> list[dict]:
+    return _rows(conn, since)
+
+
 def dashboard_data(conn, since: str | None = None) -> dict:
-    rows = _rows(conn, since)
+    return dashboard_data_from_rows(_rows(conn, since))
+
+
+def dashboard_data_from_rows(rows: list[dict]) -> dict:
+    rows = sorted(rows, key=lambda r: r["ts"])
     days: dict[str, list[dict]] = {}
     for r in rows:
         days.setdefault(r["day"], []).append(r)
-    summary, _ = summarize(conn, since)
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        groups.setdefault((r["keyword"], r["category"]), []).append(r)
+    summary = [{"keyword": kw, "category": cat, **_rates(rs)} for (kw, cat), rs in groups.items()]
     return {
         "overall": _rates(rows),
         "trend": [{"day": d, **_rates(rs)} for d, rs in sorted(days.items())],

@@ -1,11 +1,16 @@
 {
-  "brand": "리주비놀",
+  "brand": "마이디피부과 신사점",
   "brand_aliases": [
-    "리주비놀",
-    "re2omyd"
+    "마이디피부과",
+    "마이디피부과 신사점",
+    "마이디피부과 신사",
+    "마이디피부과의원 신사점",
+    "신사 마이디피부과",
+    "MYD 피부과",
+    "MYD 피부과 신사점"
   ],
   "keywords": [
-    "리주비놀"
+    "re2o"
   ],
   "homepage_url": "https://re2omyd.com",
   "source_repo": "re2omyd-admin/webroot",
@@ -82,5 +87,16 @@
   ],
   "doc_files": [
     "README.md"
-  ]
+  ],
+  "alias_all_of": [
+    [
+      "신사",
+      "안봉균"
+    ]
+  ],
+  "brand_domains": [
+    "re2omyd.com",
+    "mydcompany.cafe24.com/sinsa"
+  ],
+  "focus_pages": []
 }

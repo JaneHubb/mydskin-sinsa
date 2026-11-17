@@ -72,10 +72,35 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
     }
 
 
-def run_daily(*, config_dir: str | Path, data_dir: str | Path, reports_dir: str | Path = "reports",
-              drive=None, dashboard_repo=None, upload: bool = True, sample: bool = False, day: str | None = None) -> dict:
-    config_dir, data_dir, reports_dir = Path(config_dir), Path(data_dir), Path(reports_dir)
-    profile = json.loads((config_dir / "site_profile.json").read_text(encoding="utf-8"))
+def merge_contexts(parts: list[tuple[str, dict]]) -> dict:
+    """사이트별 점검 요약을 한 화면용으로 합친다(파일명 앞에 사이트 id)."""
+    multi = len(parts) > 1
+    findings, facts, cycles = [], {"total": 0, "canonical": 0, "needs_review": 0}, []
+    for site, c in parts:
+        findings += [{**f, "file": f"{site}:{f['file']}" if multi else f["file"]} for f in c.get("findings", [])]
+        for k in facts:
+            facts[k] += c.get("facts", {}).get(k, 0)
+        if c.get("cycle"):
+            cycles.append({**c["cycle"], "files": [f"{site}:{x}" if multi else x for x in c["cycle"]["files"]]})
+    order = {"high": 0, "medium": 1, "low": 2}
+    return {"findings": sorted(findings, key=lambda f: order.get(f["severity"], 3)), "facts": facts,
+            "cycle": max(cycles, key=lambda c: c["at"]) if cycles else None}
+
+
+def run_daily(*, config_dir: str | Path | None = None, data_dir: str | Path | None = None,
+              sites: list[tuple[str, str | Path, str | Path]] | None = None, reports_dir: str | Path = "reports",
+              drive=None, dashboard_repo=None, upload: bool = True, sample: bool = False, day: str | None = None,
+              brand: str | None = None, drive_folder_id: str | None = None, dashboard_name: str = "index.html") -> dict:
+    """brand·drive_folder_id를 주면 site_profile.json 없이도 동작(온보딩 전 사이트).
+    sites=[(site_id, config_dir, data_dir), ...]를 주면 사이트별로 Drive 업로드하고 대시보드는 한 장으로 합친다."""
+    if sites is None:
+        sites = [("", config_dir, data_dir)]
+    sites = [(sid, Path(c), Path(d)) for sid, c, d in sites]
+    config_dir, data_dir, reports_dir = sites[0][1], sites[0][2], Path(reports_dir)
+    profile = _read_json(config_dir / "site_profile.json", {})
+    profile["brand"] = brand or profile.get("brand", "")
+    if drive_folder_id is not None:
+        profile["drive_folder_id"] = drive_folder_id
     day = day or datetime.now(KST).strftime("%Y-%m-%d")
     result: dict = {"day": day, "uploaded": [], "drive": "skipped", "dashboard_push": "skipped"}
 
@@ -89,26 +114,29 @@ def run_daily(*, config_dir: str | Path, data_dir: str | Path, reports_dir: str 
         result["drive"] = "skipped: GOOGLE_SERVICE_ACCOUNT_JSON 비어 있음"
     else:
         drive = drive or DriveUploader()
-        manifest_path = data_dir / "drive_manifest.json"
-        manifest = _read_json(manifest_path, {})
-        files = sorted((data_dir / "raw" / day).glob("*.json")) + [p for p in [data_dir / "parsed" / f"{day}.jsonl"] if p.exists()]
-        for p in files:
-            key = f"{p.relative_to(data_dir).as_posix()}:{p.stat().st_size}"
-            if key not in manifest:
-                kind = "raw" if p.suffix == ".json" else "parsed"
-                manifest[key] = drive.upload(p, folder, f"{kind}_{p.name}")
-                result["uploaded"].append(p.name)
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=1))
+        for sid, _, d_dir in sites:
+            manifest_path = d_dir / "drive_manifest.json"
+            manifest = _read_json(manifest_path, {})
+            files = sorted((d_dir / "raw" / day).glob("*.json")) + [p for p in [d_dir / "parsed" / f"{day}.jsonl"] if p.exists()]
+            for p in files:
+                key = f"{p.relative_to(d_dir).as_posix()}:{p.stat().st_size}"
+                if key not in manifest:
+                    kind = "raw" if p.suffix == ".json" else "parsed"
+                    prefix = f"{sid}_" if sid else ""
+                    manifest[key] = drive.upload(p, folder, f"{prefix}{kind}_{p.name}")
+                    result["uploaded"].append(p.name)
+            if files:
+                manifest_path.parent.mkdir(parents=True, exist_ok=True)
+                manifest_path.write_text(json.dumps(manifest, indent=1))
         result["drive"] = f"ok: {len(result['uploaded'])}개 업로드"
 
     # 2) 대시보드 빌드(항상) → 전용 GitHub Pages 레포 커밋/푸시(선택)
-    out = reports_dir / "dashboard" / "index.html"
-    html = build_dashboard(data_dir / "geo.db", out, brand=profile["brand"],
-                           context=onboarding_context(config_dir, data_dir), sample=sample)
+    out = reports_dir / "dashboard" / dashboard_name
+    ctx = merge_contexts([(sid, onboarding_context(c, d)) for sid, c, d in sites])
+    html = build_dashboard([d / "geo.db" for _, _, d in sites], out, brand=profile["brand"], context=ctx, sample=sample)
     result["dashboard"] = str(out)
     if dashboard_repo is not None:
-        commit = dashboard_repo.commit_and_merge({"index.html": html}, f"dashboard: {day}")
+        commit = dashboard_repo.commit_and_merge({dashboard_name: html}, f"dashboard: {day}")
         if commit:
             dashboard_repo.push()
         result["dashboard_push"] = f"ok: {commit}" if commit else "ok: 변경 없음"

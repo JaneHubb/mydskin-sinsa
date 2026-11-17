@@ -54,6 +54,9 @@ class OnboardingInput:
     remote_path: str = "/"
     cross_check_urls: list[str] = field(default_factory=list)  # 불일치 점검용 타 도메인
     brand_aliases: list[str] = field(default_factory=list)
+    alias_all_of: list[list[str]] = field(default_factory=list)  # 예: [["신사", "안봉균"]] 함께 나오면 같은 브랜드
+    brand_domains: list[str] = field(default_factory=list)       # 인용 판정용 도메인(경로 한정 가능)
+    focus_pages: list[str] = field(default_factory=list)
     dashboard_repo: str = ""
     # 도메인 간 값이 다를 때 정본으로 삼을 출처. 예: {"hours.friday": "https://mydcompany.cafe24.com/sinsa/"}
     canonical_sources: dict[str, str] = field(default_factory=dict)
@@ -128,6 +131,7 @@ class Onboarding:
             framework = "static_html"
         profile = {
             "brand": inp.brand, "brand_aliases": inp.brand_aliases or [inp.brand], "keywords": inp.keywords,
+            "alias_all_of": inp.alias_all_of, "brand_domains": inp.brand_domains, "focus_pages": inp.focus_pages,
             "homepage_url": inp.homepage_url, "source_repo": inp.repo, "framework": framework,
             "deploy": {"mode": inp.deploy_mode, "remote_path": inp.remote_path,
                        "base_url": inp.homepage_url.rstrip("/") + "/", "branch": "main"},
@@ -245,16 +249,27 @@ class Onboarding:
             self._write("brand_facts.json", self.build_brand_facts(inp, profile))
             self._write("edit_rules.json", DEFAULT_EDIT_RULES)
         profile, facts, rules = (self._read(n) for n in names)
-        if self._migrate(profile, facts):
+        if self._migrate(profile, facts, inp):
             self._write("site_profile.json", profile)
             self._write("brand_facts.json", facts)
         findings = audit_site(self.repo, profile, self.http, facts)
         self._write("audit.json", {"findings": findings})
         return {"site_profile": profile, "brand_facts": facts, "edit_rules": rules, "findings": findings}
 
-    def _migrate(self, profile: dict, facts: dict) -> bool:
-        """LLM 재호출 없이 기존 config를 현재 코드 규칙에 맞춘다(fact_id는 유지)."""
+    def _migrate(self, profile: dict, facts: dict, inp: OnboardingInput | None = None) -> bool:
+        """LLM 재호출 없이 기존 config를 현재 코드 규칙·targets.json에 맞춘다(fact_id는 유지)."""
         changed = False
+        if inp is not None:  # 브랜드·키워드는 targets.json이 정본
+            want = {"brand": inp.brand, "brand_aliases": inp.brand_aliases or [inp.brand], "keywords": inp.keywords,
+                    "alias_all_of": inp.alias_all_of, "brand_domains": inp.brand_domains, "focus_pages": inp.focus_pages,
+                    "drive_folder_id": inp.drive_folder_id, "dashboard_repo": inp.dashboard_repo}
+            for k, v in want.items():
+                if profile.get(k) != v:
+                    profile[k] = v
+                    changed = True
+            if facts.get("brand") != inp.brand:
+                facts["brand"] = inp.brand
+                changed = True
         if "doc_files" not in profile:
             profile["doc_files"] = [f for f in ("README.md",) if self.repo.read(f) is not None and not is_protected(f, profile)]
             changed = True

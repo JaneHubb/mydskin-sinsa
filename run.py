@@ -12,6 +12,7 @@ from agents import GeoPipeline, get_llm
 from agents.onboarding import Onboarding, OnboardingInput
 from collector import storage
 from collector.gpt_runner import KST, GptRunner, collect_once, preflight
+from collector.targets import Targets
 from deploy.git_repo import GitRepo
 from deploy.http import HttpClient
 from deploy.publisher import DryRunPublisher, Publisher, uploader_from_env
@@ -30,8 +31,22 @@ def _load_env(path: Path = ROOT / ".env") -> None:
                     os.environ.setdefault(k.strip(), v.strip())
 
 
-def _target(tid: str) -> dict:
-    return json.loads((ROOT / "config" / "targets.json").read_text(encoding="utf-8"))[tid]
+def _targets() -> Targets:
+    return Targets.load(ROOT / "config" / "targets.json")
+
+
+def _dirs(site: dict) -> tuple[Path, Path]:
+    return ROOT / site["config_dir"], ROOT / "data" / site["site_id"]
+
+
+def _brand(site: dict) -> dict:
+    return {k: site[k] for k in ("brand", "brand_aliases", "alias_all_of", "brand_domains")}
+
+
+def _need_repo(T: Targets, site_id: str, command: str) -> None:
+    if not T.repo_connected(site_id):
+        sys.exit(f"'{site_id}'는 소스 레포가 연결되지 않아 {command} 를 실행할 수 없습니다. "
+                 f"config/targets.json sites.{site_id}.repo 를 채우세요(discover·collect·dashboard는 가능).")
 
 
 def _repo(name: str, required: bool) -> GitRepo:
@@ -63,9 +78,10 @@ def _runner(data: Path) -> GptRunner:
 
 def main() -> None:
     _load_env()
-    ap = argparse.ArgumentParser(description="리주비놀 GEO 자동화")
+    ap = argparse.ArgumentParser(description="마이디피부과 신사점 GEO 자동화")
     ap.add_argument("command", choices=["onboard", "discover", "collect", "weekly", "daily", "dashboard"])
-    ap.add_argument("--target", default="re2omyd")
+    ap.add_argument("--target", help="사이트 id(config/targets.json sites). onboard·weekly 기본 re2omyd")
+    ap.add_argument("--keyword", help="discover·collect 대상 키워드. collect 생략 시 KST 짝수/홀수 시각으로 자동 선택")
     ap.add_argument("--dry-run", action="store_true", help="weekly: 커밋/푸시/업로드 없이 reports/dry_run/ 에 패치만 생성")
     ap.add_argument("--no-deploy", action="store_true", help="onboard: 설정·점검 파일만 생성(커밋/푸시/업로드 없음)")
     ap.add_argument("--strict-omission-check", action="store_true", help="논문 실험용: 단점 누락도 반려")
@@ -73,57 +89,81 @@ def main() -> None:
     ap.add_argument("--preflight", action="store_true", help="collect: 질문 없이 로그인·임시채팅·셀렉터만 점검")
     ap.add_argument("--sample", action="store_true", help="dashboard: 수집 데이터가 없으면 '샘플' 표시와 함께 예시 데이터로 렌더링")
     a = ap.parse_args()
-    t = _target(a.target)
-    cfg, data = ROOT / t["config_dir"], ROOT / "data" / a.target
+    T = _targets()
 
-    if a.command == "onboard":
-        repo = _repo(t["repo"], required=not a.no_deploy)
-        ob = Onboarding(get_llm(), repo, HttpClient(), cfg)
-        fields = OnboardingInput.__dataclass_fields__
-        state = ob.run(OnboardingInput(**{k: v for k, v in t.items() if k in fields}), force=a.force)
-        res = None if a.no_deploy else ob.deploy_initial_fixes(_publisher(state["site_profile"], repo, False, a.target), state)
-        print(json.dumps({"findings": state["findings"], "publish": res.to_dict() if res else None}, ensure_ascii=False, indent=2))
+    if a.command == "discover":  # 키워드별 → 해당 사이트 config_dir/queries.json. 소스 레포 불필요.
+        kws = [T.keyword(a.keyword)] if a.keyword else [k for k in T.keywords if not a.target or k["site"] == a.target]
+        for k in kws:
+            site = T.site(k["site"])
+            cfg, _ = _dirs(site)
+            pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=None, publisher=None)
+            sets = pipe.discover_queries([k["keyword"]], brand=site["brand"])
+            n = sum(len(c.queries) for qs in sets for c in qs.categories)
+            print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개 → {cfg / 'queries.json'}")
         return
 
-    profile = json.loads((cfg / "site_profile.json").read_text(encoding="utf-8"))
-    if a.command == "collect":  # 2시간마다. LLM 미사용.
+    if a.command == "collect":  # 매시. LLM 미사용. 짝수 시각=even 키워드, 홀수 시각=odd 키워드.
+        now = datetime.now(KST)
+        k = T.keyword(a.keyword) if a.keyword else T.keyword_for_hour(now)
+        site = T.site(k["site"])
+        cfg, data = _dirs(site)
         runner = _runner(data)
         if a.preflight:
             print(json.dumps(preflight(runner), ensure_ascii=False, indent=2))
             return
-        rows = collect_once(config_dir=cfg, data_dir=data, runner=runner)
-        print(f"수집 {len(rows)}턴: {rows[0]['keyword']} / {rows[0]['category']} "
+        rows = collect_once(config_dir=cfg, data_dir=data, runner=runner, now=now, keyword=k["keyword"], brand=_brand(site))
+        print(f"[{now:%H}시 {k['keyword']} → {k['site']}] 수집 {len(rows)}턴: {rows[0]['category']} "
               f"(인용 {sum(r['cited'] for r in rows)}, 추천 {sum(r['recommended'] for r in rows)}, 언급 {sum(r['mentioned'] for r in rows)})")
-    elif a.command in ("daily", "dashboard"):  # LLM 미사용. Drive·대시보드 레포는 설정돼 있을 때만.
+        return
+
+    if a.command in ("daily", "dashboard"):  # LLM 미사용. 브랜드 1장. Drive·대시보드 레포는 설정돼 있을 때만.
         from collector.daily_sync import run_daily
 
-        dash = profile.get("dashboard_repo") or os.getenv("DASHBOARD_REPO", "")
-
-        out = run_daily(config_dir=cfg, data_dir=data, reports_dir=REPORTS, sample=a.sample,
-                        upload=a.command == "daily",
-                        dashboard_repo=(_repo(dash, required=True) if a.command == "daily" and dash else None))
+        ids = [a.target] if a.target else list(T.sites)
+        sites = [(sid, *_dirs(T.site(sid))) for sid in ids]
+        dash = T.brand.get("dashboard_repo") or os.getenv("DASHBOARD_REPO", "")
+        out = run_daily(sites=sites, reports_dir=REPORTS, sample=a.sample, upload=a.command == "daily",
+                        brand=T.brand["name"], drive_folder_id=T.brand.get("drive_folder_id", ""),
+                        dashboard_repo=_repo(dash, required=True) if a.command == "daily" and dash else None)
         print(json.dumps(out, ensure_ascii=False, indent=2))
-    else:
-        repo = _repo(profile["source_repo"], required=not (a.dry_run or a.command == "discover"))
+        return
 
-        def summary():
-            conn = storage.connect(data / "geo.db")
-            try:
-                return storage.summarize(conn, (datetime.now(KST) - timedelta(days=7)).strftime("%Y-%m-%d"))
-            finally:
-                conn.close()
+    site_id = a.target or "re2omyd"
+    site = T.site(site_id)
+    cfg, data = _dirs(site)
+    _need_repo(T, site_id, a.command)
+    if a.command == "onboard":
+        repo = _repo(site["repo"], required=not a.no_deploy)
+        ob = Onboarding(get_llm(), repo, HttpClient(), cfg)
+        fields = OnboardingInput.__dataclass_fields__
+        state = ob.run(OnboardingInput(**{k: v for k, v in site.items() if k in fields}), force=a.force)
+        res = None if a.no_deploy else ob.deploy_initial_fixes(_publisher(state["site_profile"], repo, False, site_id), state)
+        print(json.dumps({"findings": state["findings"], "publish": res.to_dict() if res else None}, ensure_ascii=False, indent=2))
+        return
 
-        pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=repo, publisher=_publisher(profile, repo, a.dry_run, a.target),
-                           summary_provider=summary, trace_dir=data / "traces",
-                           strict_omission_check=a.strict_omission_check)
-        if a.command == "discover":
-            print(f"질문 세트 {len(pipe.discover_queries())}개 → {cfg / 'queries.json'}")
-        else:
-            audit = json.loads((cfg / "audit.json").read_text(encoding="utf-8"))["findings"] if (cfg / "audit.json").exists() else None
-            r = pipe.weekly_cycle(audit)
-            print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "publish")},
-                             ensure_ascii=False, indent=2))
+    profile = json.loads((cfg / "site_profile.json").read_text(encoding="utf-8"))
+    repo = _repo(profile["source_repo"], required=not a.dry_run)
+
+    def summary():
+        conn = storage.connect(data / "geo.db")
+        try:
+            return storage.summarize(conn, (datetime.now(KST) - timedelta(days=7)).strftime("%Y-%m-%d"))
+        finally:
+            conn.close()
+
+    pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=repo, publisher=_publisher(profile, repo, a.dry_run, site_id),
+                       summary_provider=summary, trace_dir=data / "traces", strict_omission_check=a.strict_omission_check)
+    audit = json.loads((cfg / "audit.json").read_text(encoding="utf-8"))["findings"] if (cfg / "audit.json").exists() else None
+    r = pipe.weekly_cycle(audit)
+    print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "publish")},
+                     ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    from collector.gpt_runner import CollectorError
+    from collector.targets import TargetError
+
+    try:
+        main()
+    except (CollectorError, TargetError) as e:  # 운영 오류는 한 줄로(cron 로그 가독성). 그 외 버그는 traceback 유지.
+        sys.exit(f"[{type(e).__name__}] {e}")

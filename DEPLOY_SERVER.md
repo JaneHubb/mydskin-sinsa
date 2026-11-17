@@ -1,6 +1,7 @@
 # 학교 리눅스 서버 이관 가이드
 
-24시간 서버에서 `collect`(2시간마다), `daily`(하루 1회), `weekly`(주 1회)를 돌리는 절차입니다.
+24시간 서버에서 `collect`(매시), `daily`(하루 1회), `weekly`(주 1회)를 돌리는 절차입니다.
+`collect`는 KST **짝수 시각에 `re2o`**, **홀수 시각에 `스킨보톡스`**를 질의합니다(키워드별 2시간 간격). 키워드↔사이트 매핑은 `config/targets.json`.
 **주간 사이클은 승인 전까지 `--dry-run`으로 등록합니다**(커밋·푸시·배포 없음, `reports/dry_run/`에 패치만 생성).
 
 ## 0. 비공개 레포로 옮기기 (로컬 PC)
@@ -80,9 +81,10 @@ chmod 700 ~/rejuvinol-geo/data ~/rejuvinol-geo/data/chrome_profile; chmod 600 ~/
 `setup_server.sh`가 절대 경로가 채워진 항목을 출력합니다. `INSTALL_CRON=1 bash scripts/setup_server.sh`로 바로 등록하거나 `crontab -e`에 붙여 넣습니다.
 
 ```cron
-# 서버 시간대가 UTC면 시각을 9시간 빼서 적으세요(date 로 확인)
-0 */2 * * *  /home/<계정>/rejuvinol-geo/scripts/cron_run.sh collect --target re2omyd
-30 23 * * *  /home/<계정>/rejuvinol-geo/scripts/cron_run.sh daily --target re2omyd
+# collect 의 짝수/홀수 판정은 코드가 KST로 계산하므로 서버 시간대와 무관합니다.
+# daily·weekly 시각은 서버 시간대 기준이므로 UTC 서버면 9시간 빼서 적으세요(date 로 확인).
+0 * * * *    /home/<계정>/rejuvinol-geo/scripts/cron_run.sh collect
+30 23 * * *  /home/<계정>/rejuvinol-geo/scripts/cron_run.sh daily
 0 9 * * 1    /home/<계정>/rejuvinol-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 ```
 
@@ -102,25 +104,26 @@ cd ~/rejuvinol-geo && .venv/bin/python -m pytest -q
 질문 없이 로그인·임시채팅·입력창만 점검(스크린샷: `data/re2omyd/debug/*_preflight.png`):
 
 ```bash
-.venv/bin/python run.py collect --target re2omyd --preflight
+.venv/bin/python run.py collect --preflight
 ```
 
-`"ok": true`가 나오면 실제 1회 수집:
+`"ok": true`가 나오면 실제 1회 수집(먼저 `discover`로 `queries.json`이 만들어져 있어야 합니다):
 
 ```bash
-scripts/cron_run.sh collect --target re2omyd && tail -20 logs/collect.log
+scripts/cron_run.sh collect --keyword re2o && tail -20 logs/collect.log
 ```
 
 대시보드 로컬 빌드 확인:
 
 ```bash
-.venv/bin/python run.py dashboard --target re2omyd
+.venv/bin/python run.py dashboard
 ```
 
 ## 문제 해결
 
 | 증상 | 원인·조치 |
 |---|---|
+| `QueriesMissing` | 해당 키워드의 `queries.json` 없음(또는 이전 키워드로 생성) → `run.py discover --keyword <키워드>` |
 | `LoginRequired` | 쿠키 만료 → 2단계 반복 |
 | `SelectorError: 'prompt_input' …` | ChatGPT 화면 구조 변경 → `data/re2omyd/debug/`의 PNG/HTML을 보고 `config/selectors.json` 해당 키에 후보 추가(위에서부터 순서대로 시도) |
 | `TemporaryChatError` | 임시채팅 확인 실패(기록이 계정에 남지 않도록 중단) → `temp_chat_*` 셀렉터 확인 |

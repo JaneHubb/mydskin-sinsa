@@ -298,14 +298,36 @@ def preflight(runner: GptRunner) -> dict:
         runner.close()
 
 
-def collect_once(*, config_dir: str | Path, data_dir: str | Path, runner: GptRunner, now: datetime | None = None) -> list[dict]:
-    """2시간 스케줄러가 호출하는 진입점: 로테이션 → 질의 → 파싱/적재."""
+class QueriesMissing(CollectorError):
+    pass
+
+
+def collect_once(*, config_dir: str | Path, data_dir: str | Path, runner: GptRunner, now: datetime | None = None,
+                 keyword: str | None = None, brand: dict | None = None) -> list[dict]:
+    """스케줄러 진입점: (키워드의) 질문 로테이션 → 질의 → 파싱/적재.
+
+    brand: {"brand", "brand_aliases", "alias_all_of", "brand_domains"}. 없으면 config_dir/site_profile.json 사용
+    (온보딩 전·소스 레포 미연결 사이트도 targets.json 값으로 수집할 수 있게).
+    """
     from . import parser
 
     config_dir, data_dir = Path(config_dir), Path(data_dir)
-    profile = json.loads((config_dir / "site_profile.json").read_text(encoding="utf-8"))
-    query_sets = json.loads((config_dir / "queries.json").read_text(encoding="utf-8"))
+    if brand is None:
+        p = json.loads((config_dir / "site_profile.json").read_text(encoding="utf-8"))
+        brand = {"brand": p["brand"], "brand_aliases": p["brand_aliases"], "alias_all_of": p.get("alias_all_of", []),
+                 "brand_domains": p.get("brand_domains") or [p["homepage_url"]]}
+    qpath = config_dir / "queries.json"
+    if not qpath.exists():
+        raise QueriesMissing(f"{qpath} 가 없습니다. 먼저 discover 를 실행하세요.")
+    query_sets = json.loads(qpath.read_text(encoding="utf-8"))
+    if keyword is not None:
+        query_sets = [q for q in query_sets if q["keyword"].casefold() == keyword.casefold()]
+        if not query_sets:
+            raise QueriesMissing(f"{qpath} 에 키워드 '{keyword}' 질문 세트가 없습니다(이전 키워드로 만든 파일). "
+                                 f"discover 를 다시 실행하세요.")
     now = now or datetime.now(KST)
-    raw_path = runner.run_unit(pick_unit(query_sets, now), now)
-    domains = profile.get("brand_domains") or [profile["homepage_url"]]
-    return parser.ingest(raw_path, data_dir / "geo.db", data_dir / "parsed", profile["brand_aliases"], domains)
+    unit = pick_unit(query_sets, now)
+    unit["brand"] = brand["brand"]
+    raw_path = runner.run_unit(unit, now)
+    matcher = parser.BrandMatcher(brand["brand_aliases"], brand.get("alias_all_of"))
+    return parser.ingest(raw_path, data_dir / "geo.db", data_dir / "parsed", matcher, brand["brand_domains"])

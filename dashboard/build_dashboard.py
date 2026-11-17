@@ -34,14 +34,20 @@ def _sample_conn(brand: str, days: int = 14) -> sqlite3.Connection:
     return conn
 
 
-def build_dashboard(db_path: str | Path, out_path: str | Path = "reports/dashboard/index.html", brand: str = "",
+def build_dashboard(db_path: str | Path | list, out_path: str | Path = "reports/dashboard/index.html", brand: str = "",
                     days: int = 30, context: dict | None = None, sample: bool = False) -> str:
+    """db_path: 한 개 또는 여러 개(같은 브랜드의 사이트별 수집 DB를 합쳐 한 화면으로)."""
     since = (datetime.now(KST) - timedelta(days=days)).strftime("%Y-%m-%d")
-    conn = storage.connect(db_path)
-    try:
-        data = storage.dashboard_data(conn, since)
-    finally:
-        conn.close()
+    rows = []
+    for p in (db_path if isinstance(db_path, list) else [db_path]):
+        if not Path(p).exists():
+            continue  # 아직 수집 전인 사이트
+        conn = storage.connect(p)
+        try:
+            rows += storage.load_rows(conn, since)
+        finally:
+            conn.close()
+    data = storage.dashboard_data_from_rows(rows)
     is_sample = False
     if sample and data["overall"]["n"] == 0:
         conn = _sample_conn(brand)

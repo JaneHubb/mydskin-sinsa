@@ -1,6 +1,6 @@
 # rejuvinol-geo
 
-리주비놀(피부과) GEO 자동화. 논문 실험에 재사용하는 **멀티 에이전트 코어**(`agents/`)와 **실운영 인프라**(`collector/`, `dashboard/`, `deploy/`)를 폴더 단위로 분리했다. `agents/`는 인프라 폴더를 import하지 않으며, 둘은 `run.py`에서만 조립된다.
+마이디피부과 신사점 GEO 자동화(초기 프로젝트명: 리주비놀). 논문 실험에 재사용하는 **멀티 에이전트 코어**(`agents/`)와 **실운영 인프라**(`collector/`, `dashboard/`, `deploy/`)를 폴더 단위로 분리했다. `agents/`는 인프라 폴더를 import하지 않으며, 둘은 `run.py`에서만 조립된다.
 
 ```
 agents/      LLM 사용. 4개 에이전트 + 온보딩 + 사전 체크 + 주간 파이프라인
@@ -46,20 +46,32 @@ cp .env.example .env
 pytest tests/test_smoke.py
 ```
 
+## 타깃 구성 (`config/targets.json`)
+
+브랜드 1개 · 키워드 · 사이트의 3단 구조다.
+
+| 항목 | 값 |
+|---|---|
+| 브랜드 | `마이디피부과 신사점` · 별칭 7개(공백·대소문자 무시) · `신사`+`안봉균`이 같은 범위에 함께 나오면 같은 병원 |
+| 키워드 `re2o` | KST 짝수 시각 수집 → 수정 대상 `re2omyd` (re2omyd.com, `re2omyd-admin/webroot`, GitHub Pages) |
+| 키워드 `스킨보톡스` | KST 홀수 시각 수집 → 수정 대상 `sinsa` (mydcompany.cafe24.com/sinsa/, `skin-botox.html` 중심). 소스 레포·SFTP 미연결: `discover`·`collect`·`dashboard`만 가능 |
+
+인용 판정 도메인은 `re2omyd.com`과 `mydcompany.cafe24.com/sinsa`(경로 한정) 둘 다 브랜드로 센다. 언급은 답변 전체, 추천 순위는 추천 목록 항목 1개 단위로 판정하며, 판정 근거는 `parsed/*.jsonl`의 `brand_match`에 남는다.
+
 ## 실행
 
-`--target`은 `config/targets.json`의 키(`re2omyd` = GitHub Pages, `sinsa` = 카페24)다. `sinsa`는 `repo`(소스 GitHub 레포)를 먼저 채워야 한다.
+`--target`은 사이트 id(`re2omyd`/`sinsa`), `--keyword`는 키워드(`re2o`/`스킨보톡스`)다.
 
 | 명령 | 주기 | LLM | 내용 |
 |---|---|---|---|
 | `python run.py onboard --target re2omyd` | 최초 1회 | O | 레포·홈페이지 분석 → `site_profile.json` / `brand_facts.json` / `edit_rules.json` 생성 → GEO 점검 → 초기 수정안 배포 |
-| `python run.py discover --target re2omyd` | 키워드 변경 시 | O | 질문 세트(`queries.json`) 생성 |
-| `python run.py collect --target re2omyd` | 2시간 | X | ChatGPT 임시채팅 질의 → Raw JSON → 파싱 → SQLite/JSONL |
-| `python run.py daily --target re2omyd` | 1일 | X | 대시보드 빌드 + (설정된 경우만) Drive 업로드·대시보드 레포 푸시 |
-| `python run.py collect --target re2omyd --preflight` | 설치 직후 | X | 질문 없이 로그인·임시채팅·셀렉터 점검 |
+| `python run.py discover [--keyword re2o]` | 키워드 변경 시 | O | 키워드별 질문 세트 → 해당 사이트 `config/sites/<site>/queries.json` (생략 시 전체 키워드) |
+| `python run.py collect [--keyword re2o]` | 매시 | X | 생략 시 KST 짝수 시각=`re2o`, 홀수 시각=`스킨보톡스`. 임시채팅 질의 → Raw JSON → 파싱 → SQLite/JSONL |
+| `python run.py daily` | 1일 | X | 대시보드 빌드 + (설정된 경우만) Drive 업로드·대시보드 레포 푸시 |
+| `python run.py collect --preflight` | 설치 직후 | X | 질문 없이 로그인·임시채팅·셀렉터 점검 |
 | `python run.py weekly --target re2omyd --dry-run` | 1주 | O | 진단 → 플랜 → diff → 독립 검수 → `reports/dry_run/`에 패치만 생성(배포 없음) |
 | `python run.py weekly --target re2omyd` | 1주 | O | 위와 같고 검수 통과분을 실제 커밋·푸시·배포 |
-| `python run.py dashboard --target re2omyd [--sample]` | 수시 | X | `reports/dashboard/index.html` 로컬 빌드(`--sample`: 수집 데이터가 없으면 샘플 표시) |
+| `python run.py dashboard [--sample]` | 수시 | X | 두 사이트 수집 데이터를 합쳐 `reports/dashboard/index.html` 로컬 빌드(`--sample`: 수집 데이터가 없으면 샘플 표시) |
 
 논문 실험에서 단점 누락까지 반려하려면 `weekly --strict-omission-check`를 쓴다(실운영 기본은 허용).
 
@@ -70,19 +82,19 @@ pytest tests/test_smoke.py
 Linux/macOS (`crontab -e`). 수집기는 로그인된 브라우저 창이 필요하므로 데스크톱 세션이 있는 PC에서 돌린다.
 
 ```cron
-0 */2 * * *  cd /path/to/rejuvinol-geo && python run.py collect --target re2omyd >> data/collect.log 2>&1
-30 23 * * *  cd /path/to/rejuvinol-geo && python run.py daily   --target re2omyd >> data/daily.log 2>&1
-0 9 * * 1    cd /path/to/rejuvinol-geo && python run.py weekly  --target re2omyd >> data/weekly.log 2>&1
+0 * * * *    /path/to/rejuvinol-geo/scripts/cron_run.sh collect
+30 23 * * *  /path/to/rejuvinol-geo/scripts/cron_run.sh daily
+0 9 * * 1    /path/to/rejuvinol-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 ```
 
 Windows 작업 스케줄러:
 
 ```bash
-schtasks /Create /TN "geo-collect" /SC HOURLY /MO 2 /TR "cmd /c cd /d C:\rejuvinol-geo && python run.py collect --target re2omyd"
+schtasks /Create /TN "geo-collect" /SC HOURLY /MO 1 /TR "cmd /c cd /d C:\rejuvinol-geo && python run.py collect"
 ```
 
 ```bash
-schtasks /Create /TN "geo-daily" /SC DAILY /ST 23:30 /TR "cmd /c cd /d C:\rejuvinol-geo && python run.py daily --target re2omyd"
+schtasks /Create /TN "geo-daily" /SC DAILY /ST 23:30 /TR "cmd /c cd /d C:\rejuvinol-geo && python run.py daily"
 ```
 
 ### 수집기 최초 준비
