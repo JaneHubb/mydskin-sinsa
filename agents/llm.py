@@ -98,7 +98,10 @@ class ClaudeCodeLLM:
         self.calls_meta: list[dict] = []  # 호출별 도구 사용량(웹 검색 횟수 등) 기록
 
     def build_command(self, system: str, tools: list[str] | None = None) -> list[str]:
-        cmd = [self.cli, "-p", "--output-format", "json", "--no-session-persistence", "--system-prompt", system]
+        # 도구를 쓰는 호출은 stream-json으로 받아 도구 호출(검색어 포함)을 정확히 센다.
+        # (json 출력의 usage.server_tool_use 는 Claude Code WebSearch 호출을 0으로 집계한다)
+        fmt = ["--output-format", "stream-json", "--verbose"] if tools else ["--output-format", "json"]
+        cmd = [self.cli, "-p", *fmt, "--no-session-persistence", "--system-prompt", system]
         if tools:
             # 에이전트가 명시한 도구만 노출하고(--tools), -p 비대화 모드라 승인 없이 쓰도록 허용(--allowedTools)
             cmd += ["--tools", ",".join(tools), "--allowedTools", ",".join(tools)]
@@ -130,15 +133,31 @@ class ClaudeCodeLLM:
             raise ClaudeCodeError(f"{agent}: claude CLI가 {self.timeout_s:.0f}초 안에 끝나지 않았습니다") from e
         if proc.returncode != 0:
             raise ClaudeCodeError(f"{agent}: claude CLI 종료 코드 {proc.returncode}: {(proc.stderr or proc.stdout)[-500:]}")
-        try:
-            out = json.loads(proc.stdout)
-        except ValueError as e:
-            raise ClaudeCodeError(f"{agent}: claude CLI 출력이 JSON이 아닙니다: {proc.stdout[:300]}") from e
+        tool_calls: list[dict] = []
+        if tools:
+            out = None
+            for line in proc.stdout.splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("type") == "assistant":
+                    tool_calls += [{"name": b.get("name"), "input": b.get("input")}
+                                   for b in ev.get("message", {}).get("content", []) if b.get("type") == "tool_use"]
+                elif ev.get("type") == "result":
+                    out = ev
+            if out is None:
+                raise ClaudeCodeError(f"{agent}: claude CLI stream-json 출력에 result 이벤트가 없습니다: {proc.stdout[-300:]}")
+        else:
+            try:
+                out = json.loads(proc.stdout)
+            except ValueError as e:
+                raise ClaudeCodeError(f"{agent}: claude CLI 출력이 JSON이 아닙니다: {proc.stdout[:300]}") from e
         if not isinstance(out, dict) or out.get("is_error") or not isinstance(out.get("result"), str):
             raise ClaudeCodeError(f"{agent}: claude CLI 오류 응답(로그인 상태 확인): {str(out)[:500]}")
-        usage = out.get("usage") or {}
-        self.last_meta = {"agent": agent, "tools": list(tools or []),
-                          "web_search_requests": (usage.get("server_tool_use") or {}).get("web_search_requests", 0),
+        searches = [c["input"].get("query") for c in tool_calls if c["name"] == "WebSearch" and isinstance(c["input"], dict)]
+        self.last_meta = {"agent": agent, "tools": list(tools or []), "web_search_requests": len(searches),
+                          "web_search_queries": searches, "tool_calls": len(tool_calls),
                           "num_turns": out.get("num_turns"), "duration_ms": out.get("duration_ms")}
         self.calls_meta.append(self.last_meta)
         return out["result"]

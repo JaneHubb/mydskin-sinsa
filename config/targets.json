@@ -1,5 +1,5 @@
 {
-  "_note": "브랜드 1개 · 키워드별 수집 시간대와 수정 대상 사이트 매핑. collect는 KST 짝수 시각=hour_parity even, 홀수 시각=odd 키워드를 질의한다(cron은 매시 실행). discover 에는 키워드별 discover_context(업종·시술 키워드)만 전달하고 브랜드명·지역·약력은 넘기지 않는다.",
+  "_note": "브랜드 1개 · 키워드별 수집 시간대와 수정 대상 사이트 매핑. collect는 KST 짝수 시각=hour_parity even, 홀수 시각=odd 키워드를 질의한다(cron은 매시 실행). discover 에는 키워드별 discover_context(업종·주요 상권·시술 키워드)만 전달하고 브랜드명·약력은 넘기지 않는다. 상권은 병원 추천 카테고리의 지역 추천 질문에만 쓰인다.",
   "brand": {
     "name": "마이디피부과 신사점",
     "aliases": [
@@ -26,13 +26,13 @@
       "keyword": "re2o",
       "hour_parity": "even",
       "site": "re2omyd",
-      "discover_context": "업종: 피부과 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)"
+      "discover_context": "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)"
     },
     {
       "keyword": "스킨보톡스",
       "hour_parity": "odd",
       "site": "sinsa",
-      "discover_context": "업종: 피부과 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)"
+      "discover_context": "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)"
     }
   ],
   "sites": {

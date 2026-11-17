@@ -65,7 +65,7 @@ pytest tests/test_smoke.py
 | 명령 | 주기 | LLM | 내용 |
 |---|---|---|---|
 | `python run.py onboard --target re2omyd` | 최초 1회 | O | 레포·홈페이지 분석 → `site_profile.json` / `brand_facts.json` / `edit_rules.json` 생성 → GEO 점검 → 초기 수정안 배포 |
-| `python run.py discover [--keyword re2o]` | 키워드 변경 시 | O | WebSearch로 최신 소비자 관심사 조사 후 키워드별 질문 세트 → `config/sites/<site>/queries.json` (생략 시 전체 키워드). 에이전트에는 `discover_context`(업종·시술 키워드)와 기준일만 전달하고 브랜드명·지역은 넘기지 않는다 |
+| `python run.py discover [--keyword re2o]` | 키워드 변경 시 | O | WebSearch로 최신 소비자 관심사 조사 후 키워드별 질문 세트 → `config/sites/<site>/queries.json` (생략 시 전체 키워드). 에이전트에는 `discover_context`(업종·주요 상권·시술 키워드)와 기준일만 전달하고 브랜드명은 넘기지 않는다. 상권은 `병원 추천` 카테고리의 지역 추천 질문에만 쓰인다 |
 | `python run.py collect [--keyword re2o]` | 매시 | X | 생략 시 KST 짝수 시각=`re2o`, 홀수 시각=`스킨보톡스`. 임시채팅 질의 → Raw JSON → 파싱 → SQLite/JSONL |
 | `python run.py daily` | 1일 | X | 대시보드 빌드 + (설정된 경우만) Drive 업로드·대시보드 레포 푸시 |
 | `python run.py collect --preflight` | 설치 직후 | X | 질문 없이 로그인·임시채팅·셀렉터 점검 |

@@ -388,9 +388,14 @@ def test_claude_code_llm(monkeypatch):
 
     def fake_run(cmd, **kw):
         runs.append((cmd, kw))
-        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
-            {"type": "result", "is_error": False, "result": replies[len(runs) - 1], "session_id": f"s{len(runs)}",
-             "usage": {"server_tool_use": {"web_search_requests": 3 if "--allowedTools" in cmd else 0}}}))
+        result = {"type": "result", "is_error": False, "result": replies[len(runs) - 1], "session_id": f"s{len(runs)}",
+                  "num_turns": 1, "usage": {"server_tool_use": {"web_search_requests": 0}}}
+        if "stream-json" not in cmd:
+            return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(result))
+        events = [{"type": "system", "subtype": "init"}] + [
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "WebSearch", "input": {"query": q}}]}}
+            for q in ("리투오 후기", "리투오 가격", "리투오 부작용")] + [{"type": "user"}, {**result, "num_turns": 4}]
+        return SimpleNamespace(returncode=0, stderr="", stdout="\n".join(json.dumps(e, ensure_ascii=False) for e in events))
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
@@ -411,7 +416,7 @@ def test_claude_code_llm(monkeypatch):
 
     assert len(runs) == 2
     for cmd, kw in runs:
-        assert cmd[:5] == ["claude", "-p", "--output-format", "json", "--no-session-persistence"]
+        assert cmd[:5] == ["claude", "-p", "--output-format", "json", "--no-session-persistence"]  # 도구 없는 호출
         assert cmd[cmd.index("--model") + 1] == "opus" and cmd[cmd.index("--tools") + 1] == ""
         assert not {"--resume", "-r", "--continue", "-c", "--session-id"} & set(cmd)  # 세션 재사용 없음
         assert "ANTHROPIC_API_KEY" not in kw["env"] and kw["capture_output"] and kw["text"]
@@ -423,6 +428,7 @@ def test_claude_code_llm(monkeypatch):
     # discover(QueryDiscoveryAgent) 호출에만 WebSearch를 연다
     from agents.query_discovery import QueryDiscoveryAgent
 
+    runs_before_discover = list(runs)
     runs.clear()
     replies[:] = [json.dumps({"brand": "", "keyword": "re2o", "categories": [
         {"name": "정보 탐색", "queries": [{"main": "리투오가 뭐야?", "followups": ["방금 말한 곳들 중 어디가 나아?"]}]}]})]
@@ -431,7 +437,9 @@ def test_claude_code_llm(monkeypatch):
     dcmd, dkw = runs[0]
     assert dcmd[dcmd.index("--tools") + 1] == "WebSearch" and dcmd[dcmd.index("--allowedTools") + 1] == "WebSearch"
     assert "마이디" not in dkw["input"] and "웹 검색" in dcmd[dcmd.index("--system-prompt") + 1]
-    assert llm.last_meta["web_search_requests"] == 3 and llm.calls_meta[0]["web_search_requests"] == 0
+    assert "stream-json" in dcmd and "--verbose" in dcmd and "stream-json" not in runs_before_discover[0][0]
+    assert llm.last_meta["web_search_requests"] == 3 and llm.last_meta["web_search_queries"][1] == "리투오 가격"
+    assert llm.calls_meta[0]["web_search_requests"] == 0
 
     # 모델 미지정 → --model 생략, 다중 메시지는 한 프롬프트로 병합
     monkeypatch.delenv("CLAUDE_CLI_MODEL")
@@ -683,8 +691,8 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     assert sinsa["keywords"] == ["스킨보톡스"] and sinsa["focus_pages"] == ["skin-botox.html"] and not T.repo_connected("sinsa")
     assert sinsa["brand_aliases"] == ALIASES and sinsa["alias_all_of"] == RULES
     assert [k["discover_context"] for k in T.keywords] == [
-        "업종: 피부과 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)",
-        "업종: 피부과 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)"]
+        "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)",
+        "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)"]
     with pytest.raises(TargetError):
         T.keyword("없는키워드")
 
@@ -700,8 +708,8 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     saved = json.loads((cfg / "queries.json").read_text(encoding="utf-8"))
     assert [(q["brand"], q["keyword"]) for q in saved] == [("마이디피부과 신사점", "스킨보톡스")]  # 브랜드는 저장 시에만
     payload = json.loads(llm.calls[0]["messages"][0]["content"])
-    assert set(payload) == {"keyword", "site_summary", "as_of"} and payload["site_summary"] == ctx  # 브랜드명·지역 미전달
-    assert "마이디" not in json.dumps(payload, ensure_ascii=False) and "신사" not in json.dumps(payload, ensure_ascii=False)
+    assert set(payload) == {"keyword", "site_summary", "as_of"} and payload["site_summary"] == ctx  # 브랜드명 미전달
+    assert not any(a in json.dumps(payload, ensure_ascii=False) for a in ("마이디", "MYD", "안봉균"))
     assert llm.calls[0]["tools"] == ["WebSearch"]
 
     # 이전 키워드로 만든 queries.json 으로는 수집하지 않는다

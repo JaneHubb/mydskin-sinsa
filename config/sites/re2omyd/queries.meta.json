@@ -1,0 +1,19 @@
+{
+  "re2o": {
+    "generated_at": "2026-11-18T00:18:40+09:00",
+    "discover_context": "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)",
+    "agent": "query_discovery",
+    "tools": [
+      "WebSearch"
+    ],
+    "web_search_requests": 3,
+    "web_search_queries": [
+      "리투오 스킨부스터 후기 효과",
+      "리투오 가격 리쥬란 쥬베룩 차이",
+      "리투오 엠보 통증 다운타임 인체유래 정품 확인"
+    ],
+    "tool_calls": 3,
+    "num_turns": 4,
+    "duration_ms": 37579
+  }
+}

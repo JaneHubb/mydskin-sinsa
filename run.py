@@ -102,6 +102,12 @@ def main() -> None:
             n = sum(len(c.queries) for qs in sets for c in qs.categories)
             meta = getattr(llm, "last_meta", {}) or {}
             searches = f", 웹 검색 {meta['web_search_requests']}회" if "web_search_requests" in meta else ""
+            if meta:  # 재현·검토용: 어떤 검색어로 조사했는지 남긴다
+                log = cfg / "queries.meta.json"
+                old = json.loads(log.read_text(encoding="utf-8")) if log.exists() else {}
+                old[k["keyword"]] = {"generated_at": datetime.now(KST).isoformat(timespec="seconds"),
+                                     "discover_context": k.get("discover_context"), **meta}
+                log.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
             print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개{searches} → {cfg / 'queries.json'}")
         return
 

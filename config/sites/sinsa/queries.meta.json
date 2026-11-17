@@ -1,0 +1,19 @@
+{
+  "스킨보톡스": {
+    "generated_at": "2026-11-18T00:19:15+09:00",
+    "discover_context": "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)",
+    "agent": "query_discovery",
+    "tools": [
+      "WebSearch"
+    ],
+    "web_search_requests": 3,
+    "web_search_queries": [
+      "스킨보톡스 효과 유지기간 가격 후기 2026",
+      "스킨보톡스 물광주사 리쥬란 차이 부작용",
+      "스킨보톡스 모공 피지 홍조 리프팅 효과 있나요 표정 어색 수입 국산 차이"
+    ],
+    "tool_calls": 3,
+    "num_turns": 4,
+    "duration_ms": 33914
+  }
+}
