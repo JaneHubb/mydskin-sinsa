@@ -870,3 +870,156 @@ def test_browser_channel_and_stealth(monkeypatch, caplog, env, missing, expect_c
         assert kw["ignore_default_args"] == ["--enable-automation"] and kw["headless"] is True
     assert ("channel" in fake.calls[-1]) == (expect_channel != "chromium")
     assert ("폴백" in caplog.text) == bool(missing)
+
+
+# ---------------- 최신 ChatGPT UI(article 턴 · 한국어 aria-label) 시뮬레이션 ----------------
+class _NEl:
+    def __init__(self, sels, text="", attrs=None, children=None):
+        self.sels, self.text, self.attrs, self.children = set(sels), text, attrs or {}, children or []
+
+    def walk(self):
+        for c in self.children:
+            yield c
+            yield from c.walk()
+
+    def full_text(self):
+        return self.text + "".join(c.full_text() for c in self.children)
+
+
+class _NLoc:
+    def __init__(self, page, els, sel=""):
+        self.page, self.els, self.sel = page, els, sel
+
+    def count(self):
+        return len(self.els)
+
+    def all(self):
+        return [_NLoc(self.page, [e], self.sel) for e in self.els]
+
+    @property
+    def last(self):
+        return _NLoc(self.page, self.els[-1:], self.sel)
+
+    def locator(self, sel):
+        return _NLoc(self.page, [d for e in self.els for d in e.walk() if sel in d.sels], sel)
+
+    def inner_text(self):
+        return self.els[0].full_text()
+
+    def inner_html(self):
+        return "<div>" + self.els[0].full_text() + "</div>"
+
+    def get_attribute(self, name):
+        return self.els[0].attrs.get(name)
+
+    def fill(self, text):
+        self.page.typed = text
+
+    def press(self, key):
+        self.page.send()
+
+    def click(self):
+        self.page.clicked(self.els[-1])
+
+
+class _NewUIPage(_NLoc):
+    """질문마다: 사용자 article(메시지 편집·복사) + 어시스턴트 article(.markdown 스트리밍)을 붙이고,
+    sleep 마다 한 단계씩 진행 → 본문 완성 → 중지 버튼 제거 → 완료 액션 버튼(·출처 버튼) 추가."""
+
+    def __init__(self, script):
+        self.root = _NEl({"root"}, children=[_NEl({"#prompt-textarea"}), _NEl({"[data-testid='send-button']"})])
+        super().__init__(self, [self.root])
+        self.script, self.typed, self.url, self.steps = script, "", "", []
+
+    def locator(self, sel):
+        return _NLoc(self, [d for d in self.root.walk() if sel in d.sels], sel)
+
+    def goto(self, url):
+        self.url = url
+
+    def title(self):
+        return "ChatGPT"
+
+    def send(self):
+        q = self.typed
+        spec = self.script[q]
+        user = _NEl({"article"}, children=[_NEl({"div"}, text=q), _NEl({"button[aria-label='메시지 편집']"}),
+                                          _NEl({"button[aria-label='메시지 복사']"})])
+        body = _NEl({".markdown", "[class*='markdown']"})
+        turn = _NEl({"article"}, children=[body])
+        stop = _NEl({"button[aria-label='스트리밍 중지']"})
+        self.root.children += [user, turn, stop]
+        half = spec["text"][: len(spec["text"]) // 2]
+
+        def finish():
+            turn.children += [_NEl({"button[aria-label='메시지 복사']"}), _NEl({"button[aria-label='소리 내어 읽기']"})]
+            if spec.get("cited"):
+                turn.children.append(_NEl({"button:has-text('출처')"}))
+        self.steps = [lambda: setattr(body, "text", half), lambda: setattr(body, "text", spec["text"]),
+                      lambda: self.root.children.remove(stop), finish]
+        self.current = spec
+
+    def tick(self):
+        if self.steps:
+            self.steps.pop(0)()
+
+    def clicked(self, el):
+        if "[data-testid='send-button']" in el.sels:
+            self.send()
+        elif "button:has-text('출처')" in el.sels:
+            link = lambda u: _NEl({"a[href^='http']"}, text=u, attrs={"href": u})
+            spec = self.current
+            self.root.children.append(_NEl({"[data-testid='screen-threadFlyOut']"}, children=[
+                *[link(u) for u in spec["cited"]],
+                _NEl({"section:has-text('더 보기')"}, children=[link(u) for u in spec.get("thinking", [])])]))
+            self.root.children.append(_NEl({"[data-testid='close-button']"}))
+        elif "[data-testid='close-button']" in el.sels:
+            self.root.children = [c for c in self.root.children
+                                  if not ({"[data-testid='screen-threadFlyOut']", "[data-testid='close-button']"} & c.sels)]
+
+
+def test_new_chatgpt_ui_turn_detection(tmp_path):
+    from collector.gpt_runner import GptRunner
+
+    sel = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
+    page = _NewUIPage({
+        "리투오 잘하는 피부과 추천해 줘": {"text": "추천 목록입니다. 1. A의원 2. 마이디피부과 신사점",
+                                     "cited": ["https://re2omyd.com/?utm_source=chatgpt.com"],
+                                     "thinking": ["https://blog.example/re2o"]},
+        "방금 추천한 병원들 중 원장님이 직접 시술하는 곳은?": {"text": "A의원은 대표원장이 직접 시술합니다."},  # 출처 버튼 없음
+    })
+    polls = []
+
+    def sleep(_):
+        polls.append(1)
+        page.tick()
+
+    r = GptRunner(sel, tmp_path / "raw", page_factory=lambda: page, sleep=sleep, debug_dir=tmp_path / "d",
+                  answer_timeout_s=60, pause_range_s=(0, 0))
+    out = r.run_unit({"brand": "b", "keyword": "re2o", "category": "병원 추천",
+                      "main": "리투오 잘하는 피부과 추천해 줘", "followups": ["방금 추천한 병원들 중 원장님이 직접 시술하는 곳은?"]})
+    raw = json.loads(out.read_text(encoding="utf-8"))
+    t1, t2 = raw["turns"]
+    # 마지막 어시스턴트 본문만(사용자 질문·스트리밍 중간 텍스트 아님)
+    assert t1["answer_text"] == "추천 목록입니다. 1. A의원 2. 마이디피부과 신사점"
+    assert t2["answer_text"] == "A의원은 대표원장이 직접 시술합니다."
+    # 1턴: 그 턴의 출처 버튼 → 인용 + 생각 중 참고 / 2턴: 출처 버튼 없음 → 이전 턴 출처를 가져오지 않고 []
+    assert [(s["section"], s["url"]) for s in t1["sources"]] == [("citation", "https://re2omyd.com/"),
+                                                                 ("thinking", "https://blog.example/re2o")]
+    assert t2["sources"] == [] and t2["sources_panel_text"] == ""
+    assert raw["selectors_used"]["turn"] == "article" and raw["selectors_used"]["stop_button"] == "button[aria-label='스트리밍 중지']"
+    assert len(polls) < 30  # 완료 버튼 등장 직후 판정(긴 대기 없음)
+
+
+def test_answer_timeout_reports_state(tmp_path):
+    """완료를 끝내 감지 못 하면 어떤 셀렉터·상태에서 멈췄는지 메시지에 남긴다."""
+    from collector.gpt_runner import AnswerTimeout, GptRunner
+
+    sel = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
+    page = _NewUIPage({"q": {"text": "답"}})
+    page.typed = "q"
+    page.send()  # 진행(tick) 없이 스트리밍 상태에 고정
+    r = GptRunner(sel, tmp_path / "raw", page_factory=lambda: page, sleep=lambda _: None, debug_dir=tmp_path / "d",
+                  answer_timeout_s=3)
+    with pytest.raises(AnswerTimeout, match="stop_button': True"):
+        r._wait_answer(page, 0, 0)

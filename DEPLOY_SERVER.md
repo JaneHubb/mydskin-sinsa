@@ -129,6 +129,7 @@ scripts/cron_run.sh collect --keyword re2o && tail -20 logs/collect.log
 | Google 로그인 "안전하지 않은 브라우저" | Chrome 미설치로 기본 chromium 으로 폴백된 경우 → 실행 로그의 `브라우저:` 줄 확인, PC에 Google Chrome 설치 후 다시 로그인. 서버에는 Chrome이 없어도 됩니다(쿠키 파일만 사용) |
 | `LoginRequired` | 쿠키 만료 → 2단계 반복 |
 | `SelectorError: 'prompt_input' …` | ChatGPT 화면 구조 변경 → `data/re2omyd/debug/`의 PNG/HTML을 보고 `config/selectors.json` 해당 키에 후보 추가(위에서부터 순서대로 시도) |
+| `AnswerTimeout` | 오류 메시지의 `상태`(어시스턴트 블록 수·완료 버튼 턴 수·`stop_button` 감지 여부)와 `사용 셀렉터`, `data/<site>/debug/*_answer_timeout.html` 덤프를 보고 `config/selectors.json` 의 `turn` / `user_turn_marker` / `answer_done_indicator` / `assistant_body` / `stop_button` 후보를 고칩니다. `stop_button: True` 로 계속 남으면 중지 버튼 후보가 다른 버튼에 걸린 것입니다 |
 | `TemporaryChatError` | 임시채팅 확인 실패(기록이 계정에 남지 않도록 중단) → `temp_chat_*` 셀렉터 확인 |
 | `ChatGPT 접속 실패` / Cloudflare 확인 화면 | 서버 IP·헤드리스 차단 가능성 → `.env`에 `CHATGPT_HEADLESS=0`, crontab 명령 앞에 `xvfb-run -a` (관리자에게 `xvfb` 설치 요청) |
 | `claude CLI 종료 코드 …` | 서버에서 cron 계정으로 `claude` 재로그인, `CLAUDE_CLI_PATH` 확인 |

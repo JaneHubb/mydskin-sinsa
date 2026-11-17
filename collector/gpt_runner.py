@@ -124,19 +124,42 @@ class GptRunner:
             log.warning("디버그 덤프 실패: %s", e)
             return ""
 
+    def _mark(self, key: str, sel: str) -> None:
+        """실제로 쓰인 셀렉터 기록. 1순위가 아니면 처음 바뀔 때 경고."""
+        if sel != self.s[key][0] and self.used.get(key) != sel:
+            log.warning("셀렉터 폴백 사용: %s → %r (1순위 %r 실패)", key, sel, self.s[key][0])
+        self.used[key] = sel
+
     def _try(self, root, key: str):
         """후보를 순서대로 1회 시도. (locator, selector) 또는 (None, None)."""
-        for i, sel in enumerate(self.s.get(key, [])):
+        for sel in self.s.get(key, []):
             try:
                 loc = root.locator(sel)
                 if loc.count():
-                    if i and self.used.get(key) != sel:
-                        log.warning("셀렉터 폴백 사용: %s → %r (1순위 %r 실패)", key, sel, self.s[key][0])
-                    self.used[key] = sel
+                    self._mark(key, sel)
                     return loc, sel
             except Exception as e:  # noqa: BLE001  잘못된 셀렉터 문법도 다음 후보로
                 log.warning("셀렉터 오류 %s=%r: %s", key, sel, e)
         return None, None
+
+    def _has(self, root, key: str) -> bool:
+        """후보 중 하나라도 있는지(기록·경고 없음, 역할 판별용)."""
+        for sel in self.s.get(key, []):
+            try:
+                if root.locator(sel).count():
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
+    def _counts(self, root, key: str) -> dict[str, int]:
+        out = {}
+        for sel in self.s.get(key, []):
+            try:
+                out[sel] = root.locator(sel).count()
+            except Exception:  # noqa: BLE001
+                out[sel] = 0
+        return out
 
     def find(self, root, key: str, page=None, required: bool = True, timeout_s: float | None = None):
         page = page or root
@@ -181,21 +204,83 @@ class GptRunner:
     def _temp_active(self, page) -> bool:
         return self.s["temp_chat_url_marker"][0] in (getattr(page, "url", "") or "") or self._present(page, "temp_chat_active_indicator")
 
+    # ----- 대화 턴 해석 -----
+    def _role(self, el) -> str | None:
+        """'user' / 'assistant' / None(아직 판별 불가, 예: 응답 생성 직후 빈 턴)."""
+        try:
+            role = el.get_attribute("data-message-author-role")
+        except Exception:  # noqa: BLE001
+            role = None
+        if role in ("user", "assistant"):
+            return role
+        if self._has(el, "user_turn_marker"):          # '메시지 편집' 버튼이 있으면 사용자 턴
+            return "user"
+        if self._has(el, "answer_done_indicator") or self._has(el, "assistant_body"):
+            return "assistant"                          # '메시지 복사'·'소리 내어 읽기' 또는 마크다운 본문
+        return None
+
+    def assistant_blocks(self, page) -> tuple[list, int | None, bool]:
+        """(어시스턴트 블록 목록, 완료 액션 버튼이 붙은 어시스턴트 턴 수, 턴 컨테이너 기준 여부).
+        1) turn 후보로 대화 턴을 찾아 역할을 구분한다(사용자 턴 제외).
+        2) 턴 컨테이너를 못 찾으면 assistant_message 후보(본문 블록)에서 사용자 턴을 뺀 것으로 폴백."""
+        for sel in self.s.get("turn", []):
+            try:
+                items = page.locator(sel).all()
+            except Exception:  # noqa: BLE001
+                continue
+            roles = [(t, self._role(t)) for t in items]
+            if not any(r for _, r in roles):
+                continue  # 이 후보로는 역할 구분 불가 → 다음 후보
+            self._mark("turn", sel)
+            assistants = [t for t, r in roles if r == "assistant"]
+            return assistants, sum(self._has(t, "answer_done_indicator") for t in assistants), True
+        for sel in self.s.get("assistant_message", []):
+            try:
+                items = page.locator(sel).all()
+            except Exception:  # noqa: BLE001
+                continue
+            blocks = [b for b in items if self._role(b) != "user"]
+            if blocks:
+                self._mark("assistant_message", sel)
+                return blocks, None, False
+        return [], None, False
+
+    def _body(self, block):
+        """어시스턴트 블록 안의 본문(마크다운). 못 찾으면 블록 자체."""
+        for sel in self.s.get("assistant_body", []):
+            try:
+                loc = block.locator(sel)
+                if loc.count():
+                    return loc.last
+            except Exception:  # noqa: BLE001
+                continue
+        return block
+
     # ----- 한 턴 -----
-    def _wait_answer(self, page, n_before: int) -> None:
-        stable, last, waited = 0, None, 0.0
+    def _wait_answer(self, page, n_before: int, done_before: int):
+        """완료 판정(먼저 만족하는 것):
+        a) 중지 버튼 없음 + 완료 액션 버튼(메시지 복사·소리 내어 읽기) 붙은 어시스턴트 턴 수 증가 + 본문 1회 안정
+        b) 중지 버튼 없음 + 본문 3회 연속 안정(완료 버튼을 못 찾는 UI 대비)
+        c) 완료 버튼 증가 + 본문 5회 안정(중지 버튼 셀렉터 오탐 대비)"""
+        stable, last, waited, state = 0, None, 0.0, {}
         while waited < self.answer_timeout_s:
-            msgs, _ = self._try(page, "assistant_message")
-            if msgs is not None and msgs.count() > n_before and not self._present(page, "stop_button"):
-                text = msgs.last.inner_text()
+            blocks, done, _ = self.assistant_blocks(page)
+            stop = self._present(page, "stop_button")
+            state = {"assistant_blocks": len(blocks), "before": n_before, "done_turns": done,
+                     "done_before": done_before, "stop_button": stop, "stable": stable}
+            if len(blocks) > n_before:
+                text = self._body(blocks[-1]).inner_text()
                 stable = stable + 1 if text and text == last else 0
                 last = text
-                if stable >= 2 or (text and self._present(msgs.last, "answer_done_indicator") and stable >= 1):
-                    return
+                finished = done is not None and done > done_before
+                if text and ((not stop and finished and stable >= 1) or (not stop and stable >= 3)
+                             or (finished and stable >= 5)):
+                    return blocks[-1]
             self.sleep(self.poll_s)
             waited += self.poll_s
-        raise AnswerTimeout(f"{self.answer_timeout_s:.0f}초 안에 답변 완료를 감지하지 못했습니다"
-                            f"(assistant_message/stop_button 셀렉터 확인). 덤프: {self._dump(page, 'answer_timeout')}")
+        raise AnswerTimeout(f"{self.answer_timeout_s:.0f}초 안에 답변 완료를 감지하지 못했습니다. 상태: {state} · "
+                            f"사용 셀렉터: { {k: self.used.get(k) for k in ('turn', 'assistant_message', 'stop_button')} } · "
+                            f"덤프: {self._dump(page, 'answer_timeout')}")
 
     def _links(self, locator, section: str) -> list[dict]:
         out = []
@@ -205,9 +290,21 @@ class GptRunner:
                 out.append({"url": clean_url(href), "title": (a.inner_text() or "").strip(), "section": section})
         return out
 
+    def _sources_button(self, page, turn, by_turn: bool, before: dict[str, int]):
+        """이번 답변의 출처 버튼. 턴 컨테이너가 있으면 그 턴 안에서만 찾고, 없으면 질문 전보다 개수가 늘어난
+        후보만 인정한다(이전 턴의 출처 버튼을 잘못 누르지 않도록). 없으면 None."""
+        if by_turn:
+            return self.find(turn, "sources_button", page=page, required=False, timeout_s=2)
+        for sel, n in self._counts(page, "sources_button").items():
+            if n > before.get(sel, 0):
+                self._mark("sources_button", sel)
+                return page.locator(sel)
+        return None
+
     def _ask(self, page, question: str, is_followup: bool) -> dict:
-        msgs, _ = self._try(page, "assistant_message")
-        n_before = msgs.count() if msgs is not None else 0
+        blocks, done, _ = self.assistant_blocks(page)
+        n_before, done_before = len(blocks), done or 0
+        src_before = self._counts(page, "sources_button")
         box = self.find(page, "prompt_input")
         box.fill(question)
         send = self.find(page, "send_button", required=False, timeout_s=3)
@@ -216,26 +313,28 @@ class GptRunner:
         else:  # 전송 버튼을 못 찾으면 Enter로 전송
             log.warning("send_button 미발견 → Enter 키로 전송")
             box.press("Enter")
-        self._wait_answer(page, n_before)
-        msg = self.find(page, "assistant_message").last
-        turn = {"question": question, "is_followup": is_followup, "answer_text": msg.inner_text(),
-                "answer_html": msg.inner_html(), "sources": [], "sources_panel_text": "", "sources_panel_html": "",
-                "suggested_followups": []}
-        inline, _ = self._try(msg, "inline_citation_link")
+        self._wait_answer(page, n_before, done_before)
+        blocks, _, by_turn = self.assistant_blocks(page)
+        turn = blocks[-1]
+        body = self._body(turn)
+        result = {"question": question, "is_followup": is_followup, "answer_text": body.inner_text(),
+                  "answer_html": body.inner_html(), "sources": [], "sources_panel_text": "", "sources_panel_html": "",
+                  "suggested_followups": []}
+        inline, _ = self._try(body, "inline_citation_link")
         if inline is not None:
-            turn["sources"] += self._links(inline, "inline")
-        # 답변 직후 "출처" 패널을 열어 인용 + 생각 중 참고 사이트를 Raw로 저장
-        btn = self.find(page, "sources_button", required=False, timeout_s=2)
+            result["sources"] += self._links(inline, "inline")
+        # 출처 패널: 이번 턴에 출처 버튼이 있을 때만 연다. 일반 답변(버튼 없음)은 sources=[] 로 정상 저장.
+        btn = self._sources_button(page, turn, by_turn, src_before)
         if btn is None:
-            log.info("출처 버튼 없음(이 답변은 웹 출처가 없거나 sources_button 셀렉터 확인 필요)")
+            log.info("이번 답변에 출처 버튼 없음 → sources 는 본문 링크만(%d개)", len(result["sources"]))
         else:
             btn.last.click()
             panel = self.find(page, "sources_panel", required=False, timeout_s=5)
             if panel is None:
                 log.warning("출처 버튼은 눌렀지만 패널을 찾지 못함: %s", self._dump(page, "sources_panel"))
             else:
-                turn["sources_panel_text"] = panel.inner_text()
-                turn["sources_panel_html"] = panel.inner_html()
+                result["sources_panel_text"] = panel.inner_text()
+                result["sources_panel_html"] = panel.inner_html()
                 think_sec, _ = self._try(panel, "sources_thinking_section")
                 thinking = []
                 if think_sec is not None:
@@ -244,18 +343,18 @@ class GptRunner:
                 t_urls = {t["url"] for t in thinking}
                 links, _ = self._try(panel, "sources_link")
                 cited = [l for l in (self._links(links, "citation") if links is not None else []) if l["url"] not in t_urls]
-                turn["sources"] += cited + thinking
+                result["sources"] += cited + thinking
                 close = self.find(page, "sources_close", required=False, timeout_s=1)
                 if close is not None:
                     close.last.click()
         uniq: dict[str, dict] = {}
-        for src in turn["sources"]:  # 같은 URL은 패널(citation/thinking) 정보를 우선
+        for src in result["sources"]:  # 같은 URL은 패널(citation/thinking) 정보를 우선
             if src["url"] not in uniq or uniq[src["url"]]["section"] == "inline":
                 uniq[src["url"]] = src
-        turn["sources"] = list(uniq.values())
+        result["sources"] = list(uniq.values())
         chips, _ = self._try(page, "followup_chip")
-        turn["suggested_followups"] = [c.inner_text().strip() for c in chips.all()] if chips is not None else []
-        return turn
+        result["suggested_followups"] = [c.inner_text().strip() for c in chips.all()] if chips is not None else []
+        return result
 
     # ----- 한 단위(메인 + 후속) -----
     def run_unit(self, unit: dict, now: datetime | None = None) -> Path:
