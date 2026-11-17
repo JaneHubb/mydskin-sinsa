@@ -10,7 +10,8 @@ from pydantic import BaseModel
 
 
 class LLMClient(Protocol):
-    def complete(self, *, agent: str, system: str, messages: list[dict], schema: type[BaseModel]) -> str: ...
+    def complete(self, *, agent: str, system: str, messages: list[dict], schema: type[BaseModel],
+                 tools: list[str] | None = None) -> str: ...
 
 
 class MockLLM:
@@ -21,8 +22,9 @@ class MockLLM:
         self.calls: list[dict] = []
         self._idx: dict[str, int] = {}
 
-    def complete(self, *, agent, system, messages, schema):
-        call = {"agent": agent, "system": system, "messages": [dict(m) for m in messages], "schema": schema.__name__}
+    def complete(self, *, agent, system, messages, schema, tools=None):
+        call = {"agent": agent, "system": system, "messages": [dict(m) for m in messages], "schema": schema.__name__,
+                "tools": list(tools or [])}
         self.calls.append(call)
         if agent not in self.responses:
             raise KeyError(f"MockLLM: '{agent}' 응답이 없습니다")
@@ -54,7 +56,10 @@ class AnthropicLLM:
         self.effort = effort or os.getenv("GEO_LLM_EFFORT", "high")
         self.max_tokens = max_tokens
 
-    def complete(self, *, agent, system, messages, schema):
+    def complete(self, *, agent, system, messages, schema, tools=None):
+        if tools:  # 구조화 출력과 웹 검색 결합은 이 백엔드에서 아직 검증하지 않았다
+            raise NotImplementedError(f"{agent}: anthropic_api 백엔드는 도구({tools}) 호출을 아직 지원하지 않습니다. "
+                                      "LLM_BACKEND=claude_cli 로 실행하세요.")
         resp = self._client.beta.messages.create(
             model=self.model,
             max_tokens=self.max_tokens,
@@ -89,10 +94,16 @@ class ClaudeCodeLLM:
         self.model = model or os.getenv("CLAUDE_CLI_MODEL") or None  # 미지정 시 Claude Code 기본 모델
         self.cli = cli or os.getenv("CLAUDE_CLI_PATH", "claude")
         self.timeout_s = timeout_s or float(os.getenv("CLAUDE_CLI_TIMEOUT", "600"))
+        self.last_meta: dict = {}
+        self.calls_meta: list[dict] = []  # 호출별 도구 사용량(웹 검색 횟수 등) 기록
 
-    def build_command(self, system: str) -> list[str]:
-        cmd = [self.cli, "-p", "--output-format", "json", "--no-session-persistence",
-               "--system-prompt", system, "--tools", ""]  # 도구 비활성화: 수집 텍스트의 지시문이 도구를 못 쓰게 한다
+    def build_command(self, system: str, tools: list[str] | None = None) -> list[str]:
+        cmd = [self.cli, "-p", "--output-format", "json", "--no-session-persistence", "--system-prompt", system]
+        if tools:
+            # 에이전트가 명시한 도구만 노출하고(--tools), -p 비대화 모드라 승인 없이 쓰도록 허용(--allowedTools)
+            cmd += ["--tools", ",".join(tools), "--allowedTools", ",".join(tools)]
+        else:
+            cmd += ["--tools", ""]  # 기본: 도구 비활성화(수집 텍스트 속 지시문이 도구를 못 쓰게)
         if self.model:
             cmd += ["--model", self.model]
         return cmd
@@ -106,12 +117,12 @@ class ClaudeCodeLLM:
         parts = [f"<{label.get(m['role'], m['role'])}>\n{m['content']}" for m in messages]
         return "아래는 지금까지의 대화다. 마지막 사용자 메시지에 답하라.\n\n" + "\n\n".join(parts)
 
-    def complete(self, *, agent, system, messages, schema):
+    def complete(self, *, agent, system, messages, schema, tools=None):
         system = (system + "\n\n## 출력 형식\n설명·코드펜스 없이 아래 JSON Schema를 만족하는 JSON 객체 하나만 출력한다.\n"
                   + json.dumps(schema.model_json_schema(), ensure_ascii=False))
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}  # 구독 로그인 사용
         try:
-            proc = subprocess.run(self.build_command(system), input=self._prompt(messages), capture_output=True,
+            proc = subprocess.run(self.build_command(system, tools), input=self._prompt(messages), capture_output=True,
                                   text=True, timeout=self.timeout_s, env=env)
         except FileNotFoundError as e:
             raise ClaudeCodeError(f"{agent}: '{self.cli}' 실행 파일이 없습니다. Claude Code를 설치하고 로그인하세요.") from e
@@ -125,6 +136,11 @@ class ClaudeCodeLLM:
             raise ClaudeCodeError(f"{agent}: claude CLI 출력이 JSON이 아닙니다: {proc.stdout[:300]}") from e
         if not isinstance(out, dict) or out.get("is_error") or not isinstance(out.get("result"), str):
             raise ClaudeCodeError(f"{agent}: claude CLI 오류 응답(로그인 상태 확인): {str(out)[:500]}")
+        usage = out.get("usage") or {}
+        self.last_meta = {"agent": agent, "tools": list(tools or []),
+                          "web_search_requests": (usage.get("server_tool_use") or {}).get("web_search_requests", 0),
+                          "num_turns": out.get("num_turns"), "duration_ms": out.get("duration_ms")}
+        self.calls_meta.append(self.last_meta)
         return out["result"]
 
 

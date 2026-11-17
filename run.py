@@ -96,10 +96,13 @@ def main() -> None:
         for k in kws:
             site = T.site(k["site"])
             cfg, _ = _dirs(site)
-            pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=None, publisher=None)
-            sets = pipe.discover_queries([k["keyword"]], brand=site["brand"])
+            llm = get_llm()
+            pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None)
+            sets = pipe.discover_queries([k["keyword"]], brand=site["brand"], site_summary=k.get("discover_context"))
             n = sum(len(c.queries) for qs in sets for c in qs.categories)
-            print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개 → {cfg / 'queries.json'}")
+            meta = getattr(llm, "last_meta", {}) or {}
+            searches = f", 웹 검색 {meta['web_search_requests']}회" if "web_search_requests" in meta else ""
+            print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개{searches} → {cfg / 'queries.json'}")
         return
 
     if a.command == "collect":  # 매시. LLM 미사용. 짝수 시각=even 키워드, 홀수 시각=odd 키워드.

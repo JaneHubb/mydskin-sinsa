@@ -1,5 +1,5 @@
 {
-  "_note": "브랜드 1개 · 키워드별 수집 시간대와 수정 대상 사이트 매핑. collect는 KST 짝수 시각=hour_parity even, 홀수 시각=odd 키워드를 질의한다(cron은 매시 실행).",
+  "_note": "브랜드 1개 · 키워드별 수집 시간대와 수정 대상 사이트 매핑. collect는 KST 짝수 시각=hour_parity even, 홀수 시각=odd 키워드를 질의한다(cron은 매시 실행). discover 에는 키워드별 discover_context(업종·시술 키워드)만 전달하고 브랜드명·지역·약력은 넘기지 않는다.",
   "brand": {
     "name": "마이디피부과 신사점",
     "aliases": [
@@ -9,16 +9,31 @@
       "마이디피부과의원 신사점",
       "신사 마이디피부과",
       "MYD 피부과",
-      "MYD 피부과 신사점"
+      "MYD 피부과 신사점",
+      "안봉균"
     ],
-    "alias_all_of": [["신사", "안봉균"]],
-    "brand_domains": ["re2omyd.com", "mydcompany.cafe24.com/sinsa"],
+    "alias_all_of": [],
+    "brand_domains": [
+      "re2omyd.com",
+      "mydcompany.cafe24.com/sinsa"
+    ],
     "drive_folder_id": "",
-    "dashboard_repo": ""
+    "dashboard_repo": "",
+    "_alias_note": "aliases 중 하나라도 나오면 같은 병원으로 집계(공백·대소문자 무시). '안봉균'은 원장 이름. alias_all_of: 모든 단어가 함께 나와야 매칭되는 규칙(현재 미사용)."
   },
   "keywords": [
-    {"keyword": "re2o", "hour_parity": "even", "site": "re2omyd"},
-    {"keyword": "스킨보톡스", "hour_parity": "odd", "site": "sinsa"}
+    {
+      "keyword": "re2o",
+      "hour_parity": "even",
+      "site": "re2omyd",
+      "discover_context": "업종: 피부과 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)"
+    },
+    {
+      "keyword": "스킨보톡스",
+      "hour_parity": "odd",
+      "site": "sinsa",
+      "discover_context": "업종: 피부과 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)"
+    }
   ],
   "sites": {
     "re2omyd": {
@@ -27,7 +42,9 @@
       "deploy_mode": "github_pages",
       "remote_path": "/",
       "focus_pages": [],
-      "cross_check_urls": ["https://mydcompany.cafe24.com/sinsa/"],
+      "cross_check_urls": [
+        "https://mydcompany.cafe24.com/sinsa/"
+      ],
       "canonical_sources": {
         "hours.friday": "https://mydcompany.cafe24.com/sinsa/",
         "hours.holiday": "https://mydcompany.cafe24.com/sinsa/"
@@ -40,8 +57,12 @@
       "repo": "",
       "deploy_mode": "cafe24_sftp",
       "remote_path": "/sinsa/",
-      "focus_pages": ["skin-botox.html"],
-      "cross_check_urls": ["https://re2omyd.com"],
+      "focus_pages": [
+        "skin-botox.html"
+      ],
+      "cross_check_urls": [
+        "https://re2omyd.com"
+      ],
       "canonical_sources": {},
       "config_dir": "config/sites/sinsa",
       "notes": "소스 레포·SFTP 미연결: discover·collect·dashboard만 가능. 연결 후 repo(owner/name)와 .env 의 CAFE24_* 를 채우면 onboard·weekly 가능. 루트 sitemap.xml HTTP 500, 구버전 /new/*.php 색인 우선 이슈 점검 대상."

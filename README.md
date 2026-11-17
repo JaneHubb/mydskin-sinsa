@@ -34,7 +34,7 @@ cp .env.example .env
 | `anthropic_api` | 논문 대량 실험 | `ANTHROPIC_API_KEY`, `pip install -e ".[llm]"` |
 | `mock` | 테스트 | 없음 |
 
-`claude_cli` 준비: cron을 돌릴 서버/PC에서 cron과 **같은 OS 사용자**로 `claude`를 한 번 실행해 로그인해 둔다. 이후 `onboard`/`discover`/`weekly`가 호출마다 `claude -p --output-format json --no-session-persistence --system-prompt ... --tools ""`를 새 프로세스로 띄운다. 세션을 저장·재개하지 않으므로 검수(게이트키퍼) 호출은 플래닝 대화를 볼 수 없다. 구독 로그인을 쓰도록 자식 프로세스에는 `ANTHROPIC_API_KEY`를 넘기지 않는다.
+`claude_cli` 준비: cron을 돌릴 서버/PC에서 cron과 **같은 OS 사용자**로 `claude`를 한 번 실행해 로그인해 둔다. 이후 `onboard`/`discover`/`weekly`가 호출마다 `claude -p --output-format json --no-session-persistence --system-prompt ... --tools ""`를 새 프로세스로 띄운다. 도구는 기본적으로 모두 막고, 에이전트가 `tools`로 명시한 경우에만 연다(현재 `QueryDiscoveryAgent`만 `--tools WebSearch --allowedTools WebSearch`). 세션을 저장·재개하지 않으므로 검수(게이트키퍼) 호출은 플래닝 대화를 볼 수 없다. 구독 로그인을 쓰도록 자식 프로세스에는 `ANTHROPIC_API_KEY`를 넘기지 않는다.
 
 - 기본 모델: `CLAUDE_CLI_MODEL`을 비우면 Claude Code의 기본 모델, 값을 넣으면 `--model`로 전달된다(예: `CLAUDE_CLI_MODEL=opus`).
 - cron에서 `claude`를 못 찾으면 `CLAUDE_CLI_PATH`에 절대 경로(`which claude`)를 넣는다.
@@ -52,7 +52,7 @@ pytest tests/test_smoke.py
 
 | 항목 | 값 |
 |---|---|
-| 브랜드 | `마이디피부과 신사점` · 별칭 7개(공백·대소문자 무시) · `신사`+`안봉균`이 같은 범위에 함께 나오면 같은 병원 |
+| 브랜드 | `마이디피부과 신사점` · 별칭 7개 + 원장 이름 `안봉균`(단독 매칭) · 공백·대소문자 무시 |
 | 키워드 `re2o` | KST 짝수 시각 수집 → 수정 대상 `re2omyd` (re2omyd.com, `re2omyd-admin/webroot`, GitHub Pages) |
 | 키워드 `스킨보톡스` | KST 홀수 시각 수집 → 수정 대상 `sinsa` (mydcompany.cafe24.com/sinsa/, `skin-botox.html` 중심). 소스 레포·SFTP 미연결: `discover`·`collect`·`dashboard`만 가능 |
 
@@ -65,7 +65,7 @@ pytest tests/test_smoke.py
 | 명령 | 주기 | LLM | 내용 |
 |---|---|---|---|
 | `python run.py onboard --target re2omyd` | 최초 1회 | O | 레포·홈페이지 분석 → `site_profile.json` / `brand_facts.json` / `edit_rules.json` 생성 → GEO 점검 → 초기 수정안 배포 |
-| `python run.py discover [--keyword re2o]` | 키워드 변경 시 | O | 키워드별 질문 세트 → 해당 사이트 `config/sites/<site>/queries.json` (생략 시 전체 키워드) |
+| `python run.py discover [--keyword re2o]` | 키워드 변경 시 | O | WebSearch로 최신 소비자 관심사 조사 후 키워드별 질문 세트 → `config/sites/<site>/queries.json` (생략 시 전체 키워드). 에이전트에는 `discover_context`(업종·시술 키워드)와 기준일만 전달하고 브랜드명·지역은 넘기지 않는다 |
 | `python run.py collect [--keyword re2o]` | 매시 | X | 생략 시 KST 짝수 시각=`re2o`, 홀수 시각=`스킨보톡스`. 임시채팅 질의 → Raw JSON → 파싱 → SQLite/JSONL |
 | `python run.py daily` | 1일 | X | 대시보드 빌드 + (설정된 경우만) Drive 업로드·대시보드 레포 푸시 |
 | `python run.py collect --preflight` | 설치 직후 | X | 질문 없이 로그인·임시채팅·셀렉터 점검 |

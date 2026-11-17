@@ -389,7 +389,8 @@ def test_claude_code_llm(monkeypatch):
     def fake_run(cmd, **kw):
         runs.append((cmd, kw))
         return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
-            {"type": "result", "is_error": False, "result": replies[len(runs) - 1], "session_id": f"s{len(runs)}"}))
+            {"type": "result", "is_error": False, "result": replies[len(runs) - 1], "session_id": f"s{len(runs)}",
+             "usage": {"server_tool_use": {"web_search_requests": 3 if "--allowedTools" in cmd else 0}}}))
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
@@ -419,6 +420,19 @@ def test_claude_code_llm(monkeypatch):
     assert "PLAN-GOAL" not in gate_kw["input"] and "PLAN-GOAL" not in " ".join(gate_cmd)  # 검수는 플래닝 내용을 보지 못함
     assert set(json.loads(gate_kw["input"])) == {"strict_omission_check", "brand_facts", "changes"}
 
+    # discover(QueryDiscoveryAgent) 호출에만 WebSearch를 연다
+    from agents.query_discovery import QueryDiscoveryAgent
+
+    runs.clear()
+    replies[:] = [json.dumps({"brand": "", "keyword": "re2o", "categories": [
+        {"name": "정보 탐색", "queries": [{"main": "리투오가 뭐야?", "followups": ["방금 말한 곳들 중 어디가 나아?"]}]}]})]
+    qs = QueryDiscoveryAgent(llm).run("마이디피부과 신사점", "re2o", "업종: 피부과 | 시술 키워드: Re2O")
+    assert qs.brand == "마이디피부과 신사점"
+    dcmd, dkw = runs[0]
+    assert dcmd[dcmd.index("--tools") + 1] == "WebSearch" and dcmd[dcmd.index("--allowedTools") + 1] == "WebSearch"
+    assert "마이디" not in dkw["input"] and "웹 검색" in dcmd[dcmd.index("--system-prompt") + 1]
+    assert llm.last_meta["web_search_requests"] == 3 and llm.calls_meta[0]["web_search_requests"] == 0
+
     # 모델 미지정 → --model 생략, 다중 메시지는 한 프롬프트로 병합
     monkeypatch.delenv("CLAUDE_CLI_MODEL")
     bare = ClaudeCodeLLM()
@@ -435,6 +449,8 @@ def test_claude_code_llm(monkeypatch):
     with pytest.raises(ValueError):
         get_llm("nope")
     assert AnthropicLLM.__name__ == "AnthropicLLM"  # anthropic_api 백엔드는 SDK 지연 import라 여기서 생성하지 않음
+    with pytest.raises(NotImplementedError):  # 도구 요청은 claude_cli 전용(조용히 무시하지 않음)
+        AnthropicLLM.complete(object(), agent="q", system="s", messages=[], schema=Plan, tools=["WebSearch"])
 
 
 # ---------------- 정규화 · 보호 매칭 · 정본 확정 ----------------
@@ -600,8 +616,8 @@ def test_preflight_reports_connection_failure(tmp_path):
 
 # ---------------- 브랜드 별칭 · 타깃 구조 ----------------
 ALIASES = ["마이디피부과", "마이디피부과 신사점", "마이디피부과 신사", "마이디피부과의원 신사점",
-           "신사 마이디피부과", "MYD 피부과", "MYD 피부과 신사점"]
-RULES = [["신사", "안봉균"]]
+           "신사 마이디피부과", "MYD 피부과", "MYD 피부과 신사점", "안봉균"]
+RULES: list[list[str]] = []  # targets.json alias_all_of(현재 미사용)
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -611,16 +627,24 @@ RULES = [["신사", "안봉균"]]
     ("마이디 피부과 신사도 있어요", "마이디피부과 신사"),        # 띄어쓰기 차이
     ("myd피부과 신사점", "MYD 피부과 신사점"),                  # 대소문자·공백 차이
     ("MYD 피부과", "MYD 피부과"),
-    ("신사역 근처 안봉균 원장이 진료합니다", "신사+안봉균"),      # 두 단어가 함께 나옴
-    ("안봉균 원장 (신사동)", "신사+안봉균"),
-    ("안봉균 원장이 유명합니다", None),                          # 한 단어만
-    ("신사역 근처 피부과 추천", None),
+    ("신사역 근처 안봉균 원장이 진료합니다", "안봉균"),
+    ("안봉균 원장이 유명합니다", "안봉균"),                      # 원장 이름 단독도 같은 병원
+    ("안 봉균 원장", "안봉균"),                                  # 띄어쓰기 차이
+    ("신사역 근처 피부과 추천", None),                           # 지역명만으로는 아님
     ("마이디 클리닉", None),
 ])
 def test_brand_matcher(text, expected):
     from collector.parser import BrandMatcher
 
     assert BrandMatcher(ALIASES, RULES).match(text) == expected
+
+
+def test_brand_matcher_all_of_rule_still_supported():
+    """targets.json alias_all_of 기능 자체는 유지(현재 설정에서는 미사용)."""
+    from collector.parser import BrandMatcher
+
+    m = BrandMatcher(["마이디피부과"], [["신사", "원장"]])
+    assert m.match("신사역 원장님") == "신사+원장" and m.match("원장님") is None
 
 
 def test_parse_turn_with_aliases_and_rule():
@@ -632,15 +656,17 @@ def test_parse_turn_with_aliases_and_rule():
             "sources": [{"url": "https://mydcompany.cafe24.com/sinsa/skin-botox.html", "section": "citation"},
                         {"url": "https://mydcompany.cafe24.com/other/", "section": "citation"}]}
     r = parse_turn(turn, ALIASES, ["re2omyd.com", "mydcompany.cafe24.com/sinsa"], RULES)
-    # 2번 항목이 '신사'+'안봉균' 규칙으로 먼저 매칭 → 순위 2, 3번(별칭)도 경쟁사로 세지 않음
-    assert (r["recommended"], r["rank"], r["mentioned"], r["brand_match"]) == (1, 2, 1, "신사+안봉균")
+    # 2번 항목이 '안봉균'으로 먼저 매칭 → 순위 2, 3번(별칭)도 경쟁사로 세지 않음
+    assert (r["recommended"], r["rank"], r["mentioned"], r["brand_match"]) == (1, 2, 1, "안봉균")
     assert r["competitors"] == ["A피부과 신사"]
     assert r["cited"] == 1 and r["source_domains"] == ["mydcompany.cafe24.com"]  # /sinsa 밖 경로는 인용 아님
 
-    only_doctor = parse_turn({"answer_text": "안봉균 원장을 추천합니다."}, ALIASES, [], RULES)
-    assert (only_doctor["mentioned"], only_doctor["recommended"]) == (0, 0)
-    in_text = parse_turn({"answer_text": "신사동에서는 안봉균 원장이 Re2O 강연을 했습니다."}, ALIASES, [], RULES)
-    assert (in_text["mentioned"], in_text["recommended"], in_text["brand_match"]) == (1, 0, "신사+안봉균")
+    # 추천 목록 없이 본문에만 원장 이름 → 언급 1, 추천 0
+    only_doctor = parse_turn({"answer_text": "안봉균 원장이 Re2O 강연을 했습니다."}, ALIASES, [], RULES)
+    assert (only_doctor["mentioned"], only_doctor["recommended"], only_doctor["brand_match"]) == (1, 0, "안봉균")
+    # 추천 목록 항목에 원장 이름만 있어도 추천·순위로 집계
+    listed = parse_turn({"answer_text": "1. A의원 - 설명\n2. 안봉균 원장 - 설명\n3. B피부과"}, ALIASES, [], RULES)
+    assert (listed["recommended"], listed["rank"], listed["competitors"]) == (1, 2, ["A의원", "B피부과"])
 
 
 def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
@@ -656,6 +682,9 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     assert re2o["keywords"] == ["re2o"] and re2o["repo"] == "re2omyd-admin/webroot" and T.repo_connected("re2omyd")
     assert sinsa["keywords"] == ["스킨보톡스"] and sinsa["focus_pages"] == ["skin-botox.html"] and not T.repo_connected("sinsa")
     assert sinsa["brand_aliases"] == ALIASES and sinsa["alias_all_of"] == RULES
+    assert [k["discover_context"] for k in T.keywords] == [
+        "업종: 피부과 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)",
+        "업종: 피부과 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)"]
     with pytest.raises(TargetError):
         T.keyword("없는키워드")
 
@@ -665,10 +694,15 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     (cfg / "queries.json").write_text(json.dumps([{"brand": "리주비놀", "keyword": "리주비놀", "categories": []}]), encoding="utf-8")
     llm = MockLLM({"query_discovery": {"brand": "x", "keyword": "x", "categories": [
         {"name": "비교·추천", "queries": [{"main": "신사역 스킨보톡스 잘하는 곳?", "followups": ["가격은?"]}]}]}})
-    GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None).discover_queries(["스킨보톡스"], brand=sinsa["brand"])
+    ctx = T.keyword("스킨보톡스")["discover_context"]
+    GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None).discover_queries(
+        ["스킨보톡스"], brand=sinsa["brand"], site_summary=ctx)
     saved = json.loads((cfg / "queries.json").read_text(encoding="utf-8"))
-    assert [(q["brand"], q["keyword"]) for q in saved] == [("마이디피부과 신사점", "스킨보톡스")]
-    assert json.loads(llm.calls[0]["messages"][0]["content"]) == {"brand": "마이디피부과 신사점", "keyword": "스킨보톡스", "site_summary": None}
+    assert [(q["brand"], q["keyword"]) for q in saved] == [("마이디피부과 신사점", "스킨보톡스")]  # 브랜드는 저장 시에만
+    payload = json.loads(llm.calls[0]["messages"][0]["content"])
+    assert set(payload) == {"keyword", "site_summary", "as_of"} and payload["site_summary"] == ctx  # 브랜드명·지역 미전달
+    assert "마이디" not in json.dumps(payload, ensure_ascii=False) and "신사" not in json.dumps(payload, ensure_ascii=False)
+    assert llm.calls[0]["tools"] == ["WebSearch"]
 
     # 이전 키워드로 만든 queries.json 으로는 수집하지 않는다
     with pytest.raises(QueriesMissing, match="re2o"):

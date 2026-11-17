@@ -96,13 +96,14 @@ class GeoPipeline:
         return json.loads((self.config_dir / name).read_text(encoding="utf-8"))
 
     def discover_queries(self, keywords: list[str] | None = None, brand: str | None = None,
-                         site_summary: str | None = None) -> list[QuerySet]:
+                         site_summary: str | dict | None = None) -> list[QuerySet]:
         """brand·keywords를 주면 site_profile.json 없이도 동작(소스 레포 미연결 사이트용).
         다른 키워드의 기존 질문 세트는 유지하고, 이번 키워드만 교체한다."""
         if brand is None or keywords is None:
             profile = self._cfg("site_profile.json")
             brand, keywords = brand or profile["brand"], keywords or profile["keywords"]
-        sets = [self.query_agent.run(brand, kw, site_summary) for kw in keywords]
+        ctx = site_summary if isinstance(site_summary, dict) else {kw: site_summary for kw in keywords}
+        sets = [self.query_agent.run(brand, kw, ctx.get(kw)) for kw in keywords]
         path = self.config_dir / "queries.json"
         old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
         done = {s.keyword.casefold() for s in sets}

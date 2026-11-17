@@ -32,6 +32,7 @@ class BaseAgent:
     name = "base"
     prompt_file = ""
     schema: type[BaseModel] = BaseModel
+    tools: list[str] = []  # 이 에이전트 호출에만 여는 도구(기본 없음)
 
     def __init__(self, llm: LLMClient):
         self.llm = llm
@@ -44,7 +45,8 @@ class BaseAgent:
         system = load_prompt(prompt_file or self.prompt_file)
         last = ""
         for _ in range(2):
-            raw = self.llm.complete(agent=name or self.name, system=system, messages=messages, schema=schema)
+            raw = self.llm.complete(agent=name or self.name, system=system, messages=messages, schema=schema,
+                                    tools=self.tools or None)
             try:
                 result = schema.model_validate_json(extract_json(raw))
                 if history is not None:
