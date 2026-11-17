@@ -1,0 +1,88 @@
+{
+  "findings": [
+    {
+      "check": "site_fact_mismatch",
+      "file": "clinic.html",
+      "severity": "high",
+      "detail": "hours.friday → 정본 '금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/, F051)로 수정 필요. 현재 표기: 10:00–20:00 금요일 10:00–20:00 | JSON-LD Friday 10:00–20:00",
+      "auto_fixable": false
+    },
+    {
+      "check": "site_fact_mismatch",
+      "file": "index.html",
+      "severity": "high",
+      "detail": "hours.friday → 정본 '금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/, F051)로 수정 필요. 현재 표기: & HOURS 월·목·금 10:00–20:00 | JSON-LD Friday 10:00–20:00",
+      "auto_fixable": false
+    },
+    {
+      "check": "site_fact_mismatch",
+      "file": "README.md",
+      "severity": "high",
+      "detail": "hours.friday → 정본 '금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/, F051)로 수정 필요. 현재 표기: / 목 10–20 / 금 10–20",
+      "auto_fixable": false
+    },
+    {
+      "check": "site_fact_mismatch",
+      "file": "clinic.html",
+      "severity": "high",
+      "detail": "hours.holiday → 정본 '일요일·공휴일 휴진'(https://mydcompany.cafe24.com/sinsa/, F052)로 수정 필요. 현재 표기: 공휴일 진료 · 시간 전화 확인 공식 홈페이지에는 공휴일을 “진료”로 안내하지",
+      "auto_fixable": false
+    },
+    {
+      "check": "site_fact_mismatch",
+      "file": "index.html",
+      "severity": "high",
+      "detail": "hours.holiday → 정본 '일요일·공휴일 휴진'(https://mydcompany.cafe24.com/sinsa/, F052)로 수정 필요. 현재 표기: 공휴일 진료 · 시간 전화 확인 공휴일의 정확한 진료시간과 병원 일정은 방문",
+      "auto_fixable": false
+    },
+    {
+      "check": "site_fact_mismatch",
+      "file": "README.md",
+      "severity": "high",
+      "detail": "hours.holiday → 정본 '일요일·공휴일 휴진'(https://mydcompany.cafe24.com/sinsa/, F052)로 수정 필요. 현재 표기: 공휴일은 “진료”로 표시되어 있으나 시간이 없어 방문 전 전화 확인 문구를 넣",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F001 hours.weekday: 정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F007 address.directions: https://mydcompany.cafe24.com/sinsa/: '지하철 3호선 신사역 4번 출구 인근'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F017 address.directions: https://mydcompany.cafe24.com/sinsa/: '지하철 3호선 신사역 4번 출구 인근'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F034 hours.weekly_schedule: 정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F041 other.page_updated: repo:re2o-schedule-recovery-guide/index.html: '2026-09-29'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F043 other.page_updated: repo:re2o-consultation-guide/index.html: '2026.09.18'",
+      "auto_fixable": false
+    }
+  ]
+}

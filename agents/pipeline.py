@@ -1,0 +1,134 @@
+"""주간 개선 사이클: 진단 → 플랜 → (전략 diff → 독립 검수) 최대 2회 반려 루프 → 배포.
+
+외부 의존은 모두 주입식(repo.read, publisher.publish, summary_provider)이라 논문 실험에서
+run_revision_loop()만 따로 떼어 쓸 수 있다.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from .diagnosis import DiagnosisAgent
+from .orchestrator import OrchestratorAgent
+from .prechecks import norm_path
+from .query_discovery import QueryDiscoveryAgent
+from .schemas import Diagnosis, GateDecision, PatchSet, Plan, QuerySet, Violation, Weakness
+from .strategy import StrategyAgent
+
+
+@dataclass
+class RevisionResult:
+    decision: str
+    rejections: int
+    patches: PatchSet | None
+    patched_files: dict[str, str]
+    attempts: list[dict] = field(default_factory=list)  # 실험 로그용 전체 트레이스
+
+
+def _scope_violations(plan: Plan, patches: PatchSet) -> list[Violation]:
+    allowed = {norm_path(t.file): set(t.allowed_fact_ids) for t in plan.priority_targets}
+    out = []
+    for p in patches.patches:
+        f = norm_path(p.file)
+        if f not in allowed:
+            out.append(Violation(file=p.file, claim=p.file, reason="플랜에 없는 파일 수정"))
+            continue
+        extra = set(p.cited_fact_ids) - allowed[f]
+        if extra:
+            out.append(Violation(file=f, claim=", ".join(sorted(extra)), reason="플랜의 allowed_fact_ids 밖 팩트 인용"))
+    if not patches.patches:
+        out.append(Violation(file="*", claim="", reason="패치가 비어 있음"))
+    return out
+
+
+def run_revision_loop(*, plan: Plan, files: dict[str, str], brand_facts: dict, edit_rules: dict, site_profile: dict,
+                      strategy: StrategyAgent, orchestrator: OrchestratorAgent, max_rejections: int = 2,
+                      strict_omission_check: bool = False) -> RevisionResult:
+    violations: list[Violation] | None = None
+    attempts: list[dict] = []
+    patches: PatchSet | None = None
+    for attempt in range(max_rejections + 1):
+        patches = strategy.run(plan, files, brand_facts, edit_rules, violations)
+        scope = _scope_violations(plan, patches)
+        if scope:
+            decision, patched = GateDecision(decision="FAIL", violations=scope), {}
+        else:
+            decision, patched = orchestrator.review(files, patches, brand_facts, site_profile, edit_rules,
+                                                    strict_omission_check)
+        attempts.append({"attempt": attempt + 1, "patches": patches.model_dump(), "gate": decision.model_dump()})
+        if decision.decision == "PASS":
+            return RevisionResult("PASS", attempt, patches, patched, attempts)
+        violations = decision.violations
+    return RevisionResult("FAIL", max_rejections, patches, {}, attempts)
+
+
+def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
+    """감사의 site_fact_mismatch를 진단 항목으로 바꾼다(LLM 미사용). 노출 지표가 아니라 사실 정합성 문제라
+    비율은 측정값이 아님(표본 0)을 summary에 명시한다."""
+    groups: dict[str, list[dict]] = {}
+    for f in findings:
+        if f["check"] == "site_fact_mismatch":
+            groups.setdefault(f["detail"].split(" ", 1)[0].rstrip(":"), []).append(f)
+    return [Weakness(keyword=brand, category=f"사실 정합성({key})", citation_rate=0.0, recommendation_rate=0.0,
+                     mention_rate=0.0, cause_type="content_gap",
+                     competitor_gap_summary="노출 지표 표본 없음(n=0, 수치 무의미). 온보딩 감사 결과: "
+                     + " / ".join(f"{x['file']}: {x['detail']}" for x in items)[:900])
+            for key, items in groups.items()]
+
+
+class GeoPipeline:
+    def __init__(self, *, llm, config_dir: str | Path, repo, publisher,
+                 summary_provider: Callable[[], tuple[list[dict], list[dict]]] | None = None,
+                 trace_dir: str | Path | None = None, strict_omission_check: bool = False, max_rejections: int = 2):
+        self.config_dir = Path(config_dir)
+        self.repo, self.publisher, self.summary_provider = repo, publisher, summary_provider
+        self.trace_dir = Path(trace_dir) if trace_dir else None
+        self.strict_omission_check, self.max_rejections = strict_omission_check, max_rejections
+        self.query_agent = QueryDiscoveryAgent(llm)
+        self.diagnosis_agent = DiagnosisAgent(llm)
+        self.orchestrator = OrchestratorAgent(llm)
+        self.strategy = StrategyAgent(llm)
+
+    def _cfg(self, name: str) -> dict:
+        return json.loads((self.config_dir / name).read_text(encoding="utf-8"))
+
+    def discover_queries(self, keywords: list[str] | None = None) -> list[QuerySet]:
+        profile = self._cfg("site_profile.json")
+        sets = [self.query_agent.run(profile["brand"], kw) for kw in (keywords or profile["keywords"])]
+        (self.config_dir / "queries.json").write_text(
+            json.dumps([s.model_dump() for s in sets], ensure_ascii=False, indent=2), encoding="utf-8")
+        return sets
+
+    def weekly_cycle(self, audit_findings: list[dict] | None = None) -> dict:
+        profile, facts, rules = self._cfg("site_profile.json"), self._cfg("brand_facts.json"), self._cfg("edit_rules.json")
+        summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
+        weaknesses = self.diagnosis_agent.run(summary, competitors).weaknesses if summary else []
+        weaknesses += fact_weaknesses(audit_findings or [], profile["brand"])  # 사실 불일치는 항상 최우선 입력
+        diagnosis = Diagnosis(weaknesses=weaknesses)
+        if not summary and not weaknesses:
+            return {"status": "no_data"}
+        if not diagnosis.weaknesses:
+            return {"status": "no_weakness", "diagnosis": diagnosis.model_dump()}
+        plan = self.orchestrator.plan(diagnosis, profile, facts, audit_findings)
+        if not plan.priority_targets:
+            return {"status": "no_plan", "diagnosis": diagnosis.model_dump()}
+        files = {t.file: self.repo.read(t.file) or "" for t in plan.priority_targets}
+        rev = run_revision_loop(plan=plan, files=files, brand_facts=facts, edit_rules=rules, site_profile=profile,
+                                strategy=self.strategy, orchestrator=self.orchestrator,
+                                max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check)
+        result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary),
+                  "diagnosis": diagnosis.model_dump(), "plan": plan.model_dump(),
+                  "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
+        if rev.decision == "PASS":  # 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).
+            goals = "; ".join(t.goal for t in plan.priority_targets)[:120]
+            pub = self.publisher.publish(rev.patched_files, f"geo: {goals}")
+            status = "dry_run" if pub.mode == "dry_run" else ("published" if pub.ok else "publish_failed")
+            result.update(status=status, publish=pub.to_dict())
+        if self.trace_dir:
+            self.trace_dir.mkdir(parents=True, exist_ok=True)
+            name = datetime.now().strftime("cycle_%Y%m%d_%H%M%S.json")
+            (self.trace_dir / name).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return result

@@ -1,0 +1,598 @@
+"""End-to-end 스모크 테스트. LLM·GitHub·카페24 SFTP·Drive·Playwright는 전부 mock이며 네트워크를 쓰지 않는다."""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from agents import GeoPipeline, MockLLM, OrchestratorAgent, StrategyAgent, run_revision_loop
+from agents.onboarding import DEFAULT_EDIT_RULES, Onboarding, OnboardingInput
+from agents.prechecks import apply_unified_diff, run_prechecks
+from agents.schemas import Patch, Plan
+from collector import storage
+from collector.daily_sync import run_daily
+from collector.gpt_runner import KST, GptRunner, collect_once, pick_unit
+from deploy.git_repo import GitRepo
+from deploy.http import Response
+from deploy.publisher import ProtectedFileError, Publisher
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "https://mydcompany.cafe24.com/sinsa/"
+INDEX = """<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>리주비놀 신사</title>
+</head>
+<body>
+<div class="top"><img src="img/logo.png"></div>
+<div class="info">
+<img src="img/hours.jpg">
+<p>평일 10:00 - 19:00</p>
+<p>금요일 10:00 - 21:00</p>
+<p>서울 강남구 신사동 000-0</p>
+<p>전화 02-000-0000</p>
+</div>
+</body>
+</html>
+"""
+REPO_FILES = {
+    "index.html": INDEX,
+    "about.html": "<html><body><main><h1>소개</h1><p>리주비놀 신사</p></main></body></html>\n",
+    "privacy.html": "<html><body>개인정보처리방침</body></html>\n",
+    "CNAME": "re2omyd.com\n",
+    "consult.html": "<html><body><script>const sb = supabase.createClient(URL, KEY)</script></body></html>\n",
+    "js/supabase-config.js": "export const SUPABASE_URL = 'x';\n",
+    "new/old.php": "<?php echo 'legacy'; ?>\n",
+}
+
+
+# ---------------- mocks ----------------
+class FakeGit:
+    """git 명령을 실행하지 않고 기록만 한다."""
+
+    def __init__(self):
+        self.cmds: list[list[str]] = []
+
+    def __call__(self, args, cwd):
+        cmd = [a for a in args[1:] if a != "-c" and "=" not in a.split(" ")[0]]
+        self.cmds.append(cmd)
+        return "abc1234" if cmd[0] == "rev-parse" else ""
+
+    def count(self, verb: str) -> int:
+        return sum(c[0] == verb for c in self.cmds)
+
+
+class FakeHttp:
+    def __init__(self, pages: dict[str, tuple[int, str]]):
+        self.pages = pages
+
+    def get(self, url):
+        status, text = self.pages.get(url, (404, ""))
+        return Response(status, text)
+
+
+class FakeUploader:
+    """카페24 SFTP mock: 업로드된 파일은 곧바로 HTTP 200으로 보이게 한다."""
+
+    def __init__(self, http: FakeHttp):
+        self.http, self.calls = http, []
+
+    def upload(self, remote_root, files):
+        self.calls.append((remote_root, sorted(files)))
+        for f, c in files.items():
+            self.http.pages[BASE + f] = (200, c)
+        return [remote_root + f for f in files]
+
+
+class FakeDrive:
+    def __init__(self):
+        self.uploads = []
+
+    def upload(self, path, folder_id, name=None):
+        self.uploads.append((name, folder_id))
+        return f"drive-{len(self.uploads)}"
+
+
+class FakeLocator:
+    def __init__(self, page, sel, getter):
+        self.page, self.sel, self._get = page, sel, getter
+
+    def count(self):
+        return len(self._get())
+
+    @property
+    def last(self):
+        return FakeLocator(self.page, self.sel, lambda: self._get()[-1:])
+
+    def all(self):
+        return [FakeLocator(self.page, self.sel, lambda e=e: [e]) for e in self._get()]
+
+    def locator(self, sel):
+        return FakeLocator(self.page, sel, lambda: [c for e in self._get()[:1] for c in e.get("children", {}).get(sel, [])])
+
+    def fill(self, text):
+        self.page.typed = text
+
+    def click(self):
+        self.page.on_click(self.sel)
+
+    def inner_text(self):
+        return self._get()[0].get("text", "")
+
+    def inner_html(self):
+        return self._get()[0].get("html", "")
+
+    def get_attribute(self, name):
+        return self._get()[0].get(name)
+
+
+class FakeChatGPT:
+    """Playwright Page mock. selectors.json 키로만 DOM을 구성한다."""
+
+    def __init__(self, selectors: dict, script: dict[str, dict]):
+        s = {k: (v[0] if isinstance(v, list) else v) for k, v in selectors.items() if not k.startswith("_")}
+        self.s, self.script, self.dom, self.typed, self.urls, self.asked, self.url = s, script, {}, "", [], [], ""
+
+    def goto(self, url):
+        self.urls.append(url)
+        self.url = url
+        self.dom[self.s["prompt_input"]] = [{}]
+        self.dom[self.s["send_button"]] = [{}]
+
+    def locator(self, sel):
+        return FakeLocator(self, sel, lambda: self.dom.get(sel, []))
+
+    def on_click(self, sel):
+        s = self.s
+        if sel == s["send_button"]:
+            a = self.script[self.typed]
+            self.asked.append(self.typed)
+            self.dom.setdefault(s["assistant_message"], []).append({"text": a["text"], "html": a.get("html", "")})
+            self.dom[s["sources_button"]] = [{}] if a.get("panel") else []
+            self.dom[s["followup_chip"]] = [{"text": c} for c in a.get("chips", [])]
+            self._panel = a.get("panel")
+        elif sel == s["sources_button"]:
+            link = lambda u: {"href": u, "text": u}
+            self.dom[s["sources_panel"]] = [{"text": "출처", "html": "<div>출처</div>", "children": {
+                s["sources_link"]: [link(u) for u in self._panel["cited"] + self._panel["thinking"]],
+                s["sources_thinking_section"]: [{"children": {s["sources_link"]: [link(u) for u in self._panel["thinking"]]}}],
+            }}]
+            self.dom[s["sources_close"]] = [{}]
+        elif sel == s["sources_close"]:
+            self.dom[s["sources_panel"]] = []
+
+
+def _diff(alt: str) -> str:
+    return ("--- a/index.html\n+++ b/index.html\n@@ -10,3 +10,3 @@\n <div class=\"info\">\n"
+            "-<img src=\"img/hours.jpg\">\n"
+            f"+<img src=\"img/hours.jpg\" alt=\"{alt}\">\n <p>평일 10:00 - 19:00</p>\n")
+
+
+def _patch(alt: str, cited=("F001",)) -> dict:
+    return {"patches": [{"file": "index.html", "diff": _diff(alt), "cited_fact_ids": list(cited), "rationale": "이미지 텍스트를 alt로 제공"}]}
+
+
+@pytest.fixture
+def env(tmp_path):
+    repo_dir = tmp_path / "repo"
+    for rel, content in REPO_FILES.items():
+        p = repo_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    git = FakeGit()
+    http = FakeHttp({
+        BASE: (200, INDEX),
+        "https://re2omyd.com": (200, "<html><body><p>평일 10:00 - 19:00</p><p>금요일 10:00 - 20:00</p></body></html>"),
+        "https://mydcompany.cafe24.com/sitemap.xml": (500, ""),  # 사례 B: 루트 sitemap 500
+        "https://mydcompany.cafe24.com/robots.txt": (200, "User-agent: *"),
+    })
+    return {"tmp": tmp_path, "git": git, "http": http, "repo": GitRepo(repo_dir, "https://github.com/x/y.git", runner=git, token="t"),
+            "cfg": tmp_path / "config", "data": tmp_path / "data"}
+
+
+# ---------------- 전체 흐름 ----------------
+def test_end_to_end(env):
+    tmp, git, http, repo, cfg, data = (env[k] for k in ("tmp", "git", "http", "repo", "cfg", "data"))
+    strategy_calls = []
+
+    def strategy(call):
+        strategy_calls.append(json.loads(call["messages"][0]["content"]))
+        n = len(strategy_calls)
+        return _patch({1: "최고의 진료시간 평일 10:00 - 19:00", 2: "진료시간 평일 10:00 - 20:00"}.get(n, "진료시간 평일 10:00 - 19:00"))
+
+    llm = MockLLM({
+        "onboarding_facts": {"facts": [
+            {"type": "hours", "key": "weekday", "value": "10:00 - 19:00", "source": BASE, "source_quote": "평일 10:00 - 19:00"},
+            {"type": "hours", "key": "friday", "value": "10:00 - 21:00", "source": BASE, "source_quote": "금요일 10:00 - 21:00"},
+            {"type": "address", "key": "main", "value": "서울 강남구 신사동 000-0", "source": BASE, "source_quote": "서울 강남구 신사동 000-0"},
+            {"type": "contact", "key": "phone", "value": "02-000-0000", "source": BASE, "source_quote": "전화 02-000-0000"},
+            {"type": "hours", "key": "friday", "value": "10:00 - 20:00", "source": "https://re2omyd.com", "source_quote": "금요일 10:00 - 20:00"},
+            {"type": "doctor", "key": "career", "value": "서울대 졸업", "source": BASE, "source_quote": "원장 서울대 졸업"},  # 환각 → 제외돼야 함
+        ]},
+        "query_discovery": {"brand": "x", "keyword": "x", "categories": [{"name": "비교·추천", "queries": [
+            {"main": "신사동 리쥬란 잘하는 피부과 추천해줘", "followups": ["진료시간은?", "리주비놀은 어때?", "세 번째(잘려야 함)"]}]}]},
+        "diagnosis": {"weaknesses": [
+            {"keyword": "리주비놀", "category": "비교·추천", "citation_rate": 0.99, "recommendation_rate": 0.99, "mention_rate": 0.99,
+             "cause_type": "content_gap", "competitor_gap_summary": "경쟁사는 진료시간을 텍스트로 제공"},
+            {"keyword": "없는키워드", "category": "x", "citation_rate": 0, "recommendation_rate": 0, "mention_rate": 0,
+             "cause_type": "geo_index", "competitor_gap_summary": "표본 없음"}]},
+        "orchestrator_planning": {"priority_targets": [
+            {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F002", "F003"]},
+            {"file": "privacy.html", "goal": "보호 파일(제거돼야 함)", "allowed_fact_ids": []}]},
+        "strategy": strategy,
+        "orchestrator_gatekeeper": [
+            {"decision": "FAIL", "violations": [{"file": "index.html", "claim": "평일 10:00 - 20:00", "reason": "F001 값(10:00 - 19:00)과 불일치"}]},
+            {"decision": "PASS", "violations": []}],
+    })
+
+    # 1) 온보딩 → config 3종
+    ob = Onboarding(llm, repo, http, cfg)
+    state = ob.run(OnboardingInput(brand="리주비놀", keywords=["리주비놀"], homepage_url=BASE, repo="x/y",
+                                   deploy_mode="cafe24_sftp", drive_folder_id="FOLDER", remote_path="/sinsa/",
+                                   cross_check_urls=["https://re2omyd.com"]))
+    profile, facts = state["site_profile"], state["brand_facts"]
+    assert all((cfg / n).exists() for n in ("site_profile.json", "brand_facts.json", "edit_rules.json"))
+    assert profile["editable_pages"] == ["about.html", "index.html"]
+    assert {"CNAME", "privacy.html", "consult.html", "js/supabase-config.js", "new/*"} <= set(profile["protected_files"])
+    by_id = {f["fact_id"]: f for f in facts["facts"]}
+    assert [f["key"] for f in facts["facts"]] == ["weekday", "friday", "main", "phone"]  # 환각 팩트 제외
+    assert by_id["F002"]["conflict"] and "re2omyd.com" in by_id["F002"]["conflict_note"]  # 금요일 진료시간 불일치 경고
+    assert not by_id["F001"]["conflict"]
+    assert any("불일치" in w for w in facts["warnings"]) and any("검증 실패" in w for w in facts["warnings"])
+    assert len(llm.calls_for("onboarding_facts")) == 1
+    ob.run(OnboardingInput("리주비놀", ["리주비놀"], BASE, "x/y", "cafe24_sftp", "FOLDER"))  # 재실행 시 재생성 안 함
+    assert len(llm.calls_for("onboarding_facts")) == 1
+
+    # 2) sitemap/GEO 점검 → 초기 수정안 배포(GitHub 커밋 + 카페24 업로드 + 헬스체크)
+    checks = {f["check"]: f for f in state["findings"]}
+    assert {"img_alt_missing", "semantic_missing", "jsonld_missing", "llms_txt_missing", "sitemap_http_error",
+            "legacy_index_priority", "fact_conflict"} <= set(checks)
+    assert any("HTTP 500" in f["detail"] and not f["auto_fixable"] for f in state["findings"])  # 루트 sitemap은 수동 조치
+    uploader = FakeUploader(http)
+    publisher = Publisher(profile, repo, uploader, http, sleep=lambda s: None)
+    first = ob.deploy_initial_fixes(publisher, state)
+    assert first.ok and first.pushed and first.commit == "abc1234"
+    assert uploader.calls[0] == ("/sinsa/", ["index.html", "llms.txt", "sitemap.xml"])  # 변경 파일만
+    assert first.health[BASE + "sitemap.xml"] == 200
+    assert "application/ld+json" in repo.read("index.html") and "10:00 - 21:00" not in repo.read("llms.txt")  # conflict 팩트 미사용
+    assert "<loc>" + BASE + "about.html</loc>" in repo.read("sitemap.xml")
+    with pytest.raises(ProtectedFileError):
+        publisher.publish({"CNAME": "evil.com"}, "x")
+
+    # 3) 질문 탐색
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=repo, publisher=publisher, trace_dir=data / "traces",
+                       summary_provider=lambda: _summary(data))
+    qs = pipe.discover_queries()
+    assert qs[0].brand == "리주비놀" and len(qs[0].categories[0].queries[0].followups) == 2
+
+    # 4) 2시간 수집 → 파싱/적재 (Playwright mock)
+    selectors = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
+    q = qs[0].categories[0].queries[0]
+    page = FakeChatGPT(selectors, {
+        q.main: {"text": "추천 목록입니다.", "chips": ["가격은 얼마야?"],
+                 "html": "<p>추천 목록입니다.</p><ol><li><strong>A피부과</strong>: 설명</li><li>리주비놀 신사점 — 설명</li><li>B의원</li></ol>",
+                 "panel": {"cited": ["https://www.a-clinic.example/page"], "thinking": [BASE + "index.html"]}},
+        q.followups[0]: {"text": "병원마다 다릅니다."},
+        q.followups[1]: {"text": "리주비놀은 신사동에 있는 피부과입니다."},
+    })
+    now = datetime.now(KST)
+    assert pick_unit([s.model_dump() for s in qs], now)["main"] == q.main
+    runner = GptRunner(selectors, data / "raw", page_factory=lambda: page, sleep=lambda s: None)
+    rows = collect_once(config_dir=cfg, data_dir=data, runner=runner, now=now)
+    assert page.urls == [selectors["temp_chat_url"]] and page.asked == [q.main, *q.followups]  # 임시채팅 + 후속 2개 순차
+    assert [(r["cited"], r["cited_in_thinking"], r["recommended"], r["rank"], r["mentioned"]) for r in rows] == \
+        [(1, 1, 1, 2, 1), (0, 0, 0, None, 0), (0, 0, 0, None, 1)]
+    assert rows[0]["competitors"] == ["A피부과", "B의원"] and rows[0]["source_domains"] == ["a-clinic.example"]
+    assert rows[0]["suggested_followups"] == ["가격은 얼마야?"]
+    raw_file = next((data / "raw").rglob("*.json"))
+    assert json.loads(raw_file.read_text(encoding="utf-8"))["turns"][0]["sources_panel_html"]
+    assert (data / "parsed" / f"{now:%Y-%m-%d}.jsonl").exists()
+
+    # 5~9) 주간 진단 → 플랜 → 전략 diff → 독립 검수(2회 반려 후 PASS) → GitHub+카페24 배포
+    pushes = git.count("push")
+    result = pipe.weekly_cycle(state["findings"])
+    assert result["status"] == "published" and result["decision"] == "PASS" and result["rejections"] == 2
+    w = result["diagnosis"]["weaknesses"]
+    assert len(w) == 1 and w[0]["citation_rate"] == pytest.approx(1 / 3, abs=1e-3)  # 수치는 수집 데이터로 덮어씀
+    assert result["plan"]["priority_targets"] == [
+        {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F003"]}]
+    gates = [a["gate"] for a in result["attempts"]]
+    assert [g["decision"] for g in gates] == ["FAIL", "FAIL", "PASS"]
+    assert "금지어(superiority)" in gates[0]["violations"][0]["reason"]  # 1차: Python 사전 체크가 LLM 없이 반려
+    assert "violations" not in strategy_calls[0] and strategy_calls[2]["violations"][0]["reason"].startswith("F001")
+    gk = llm.calls_for("orchestrator_gatekeeper")
+    assert len(gk) == 2
+    for call in gk:  # 검수는 플래닝 히스토리와 분리된 stateless 단발 호출
+        assert len(call["messages"]) == 1 and "PLAN-GOAL" not in call["messages"][0]["content"]
+        assert "감사관" in call["system"] and set(json.loads(call["messages"][0]["content"])) == {"strict_omission_check", "brand_facts", "changes"}
+    assert 'alt="진료시간 평일 10:00 - 19:00"' in repo.read("index.html") and "최고" not in repo.read("index.html")
+    assert git.count("push") == pushes + 1 and git.count("merge") == 2
+    assert uploader.calls[-1] == ("/sinsa/", ["index.html"]) and result["publish"]["health"][BASE + "index.html"] == 200
+    assert not any(f in files for _, files in uploader.calls for f in ("CNAME", "privacy.html", "consult.html"))
+    assert list((data / "traces").glob("cycle_*.json"))
+
+    # 10) 일일 동기화: Drive 업로드 + 대시보드 빌드 + 대시보드 레포 푸시
+    dash_git, drive = FakeGit(), FakeDrive()
+    dash_repo = GitRepo(tmp / "dash", "https://github.com/x/dash.git", runner=dash_git)
+    (tmp / "dash").mkdir()
+    out = run_daily(config_dir=cfg, data_dir=data, reports_dir=tmp / "reports", drive=drive, dashboard_repo=dash_repo,
+                    day=f"{now:%Y-%m-%d}")
+    assert sorted(n.split("_")[0] for n, _ in drive.uploads) == ["parsed", "raw"] and drive.uploads[0][1] == "FOLDER"
+    html = (tmp / "reports" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    assert "chart.umd" in html and "리주비놀" in html and "__DATA__" not in html and '"n": 3' in html
+    assert (tmp / "dash" / "index.html").read_text(encoding="utf-8") == html and dash_git.count("push") == 1
+    assert run_daily(config_dir=cfg, data_dir=data, reports_dir=tmp / "reports", drive=drive, dashboard_repo=dash_repo,
+                     day=f"{now:%Y-%m-%d}")["uploaded"] == []  # 중복 업로드 없음
+    assert '"status": "published"' in html  # 대시보드에 최근 주간 사이클 요약 포함
+
+
+def _summary(data: Path):
+    conn = storage.connect(data / "geo.db")
+    try:
+        return storage.summarize(conn)
+    finally:
+        conn.close()
+
+
+# ---------------- 게이트 단위 검증 ----------------
+PROFILE = {"editable_pages": ["index.html"], "protected_files": ["CNAME", "privacy.html"], "geo_files": []}
+FACTS = {"facts": [{"fact_id": "F001", "type": "hours", "key": "weekday", "value": "10:00 - 19:00", "conflict": False},
+                   {"fact_id": "F002", "type": "hours", "key": "friday", "value": "10:00 - 21:00", "conflict": True}]}
+
+
+def test_gate_rejects_three_times_without_deploy():
+    llm = MockLLM({"strategy": _patch("진료시간 평일 10:00 - 19:00"),
+                   "orchestrator_gatekeeper": {"decision": "FAIL", "violations": [{"file": "index.html", "claim": "x", "reason": "과장"}]}})
+    plan = Plan.model_validate({"priority_targets": [{"file": "index.html", "goal": "g", "allowed_fact_ids": ["F001"]}]})
+    rev = run_revision_loop(plan=plan, files={"index.html": INDEX}, brand_facts=FACTS, edit_rules=DEFAULT_EDIT_RULES,
+                            site_profile=PROFILE, strategy=StrategyAgent(llm), orchestrator=OrchestratorAgent(llm))
+    assert rev.decision == "FAIL" and rev.rejections == 2 and len(rev.attempts) == 3 and rev.patched_files == {}
+
+
+def test_prechecks():
+    def check(patch: dict, strict=False, original=INDEX):
+        v, _ = run_prechecks({"index.html": original}, [Patch(**patch)], FACTS, PROFILE, DEFAULT_EDIT_RULES, strict)
+        return " | ".join(x.reason for x in v)
+
+    ok = _patch("진료시간 평일 10:00 - 19:00")["patches"][0]
+    assert check(ok) == ""
+    assert "근거 인용 없음" in check({**ok, "cited_fact_ids": []})
+    assert "conflict" in check({**ok, "cited_fact_ids": ["F002"]})
+    assert "없는 fact_id" in check({**ok, "cited_fact_ids": ["F999"]})
+    assert "보호 파일" in check({**ok, "file": "privacy.html"})
+    assert "패치 적용 실패" in check({**ok, "diff": "@@ -1 +1 @@\n-없는 줄\n+새 줄\n"})
+    broken = {**ok, "diff": "@@ -9,1 +9,1 @@\n-<div class=\"info\">\n+<div class=\"info\"><section>\n"}
+    assert "HTML 깨짐" in check(broken)
+    # 단점 누락: 실운영 기본은 허용, strict_omission_check=True(논문 실험)에서만 반려
+    orig = INDEX.replace("<p>전화 02-000-0000</p>", "<p>전화 02-000-0000</p>\n<p>시술 후 부작용이 있을 수 있습니다</p>")
+    drop = {**ok, "diff": "@@ -14,2 +14,1 @@\n <p>전화 02-000-0000</p>\n-<p>시술 후 부작용이 있을 수 있습니다</p>\n", "cited_fact_ids": []}
+    assert check(drop, strict=False, original=orig) == ""
+    assert "누락" in check(drop, strict=True, original=orig)
+    assert apply_unified_diff("a\nb\n", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n") == "a\nc\n"
+
+
+# ---------------- ClaudeCodeLLM (subprocess.run mock) ----------------
+def test_claude_code_llm(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    from agents import ClaudeCodeLLM, get_llm
+    from agents.llm import AnthropicLLM, ClaudeCodeError
+
+    runs = []
+    replies = [json.dumps({"priority_targets": [{"file": "index.html", "goal": "PLAN-GOAL-alt", "allowed_fact_ids": ["F001"]}]}),
+               "```json\n" + json.dumps({"decision": "PASS", "violations": []}) + "\n```"]
+
+    def fake_run(cmd, **kw):
+        runs.append((cmd, kw))
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
+            {"type": "result", "is_error": False, "result": replies[len(runs) - 1], "session_id": f"s{len(runs)}"}))
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.setenv("CLAUDE_CLI_MODEL", "opus")
+    llm = get_llm()
+    assert isinstance(llm, ClaudeCodeLLM)  # 기본 백엔드는 claude_cli
+
+    orch = OrchestratorAgent(llm)
+    diag = {"weaknesses": [{"keyword": "k", "category": "c", "citation_rate": 0, "recommendation_rate": 0, "mention_rate": 0,
+                            "cause_type": "content_gap", "competitor_gap_summary": "s"}]}
+    from agents.schemas import Diagnosis, PatchSet
+    plan = orch.plan(Diagnosis.model_validate(diag), PROFILE, FACTS)
+    assert plan.priority_targets[0].file == "index.html" and orch.planning_history
+    decision, patched = orch.review({"index.html": INDEX}, PatchSet.model_validate(_patch("진료시간 평일 10:00 - 19:00")),
+                                    FACTS, PROFILE, DEFAULT_EDIT_RULES)
+    assert decision.decision == "PASS" and "alt=" in patched["index.html"]
+
+    assert len(runs) == 2
+    for cmd, kw in runs:
+        assert cmd[:5] == ["claude", "-p", "--output-format", "json", "--no-session-persistence"]
+        assert cmd[cmd.index("--model") + 1] == "opus" and cmd[cmd.index("--tools") + 1] == ""
+        assert not {"--resume", "-r", "--continue", "-c", "--session-id"} & set(cmd)  # 세션 재사용 없음
+        assert "ANTHROPIC_API_KEY" not in kw["env"] and kw["capture_output"] and kw["text"]
+    gate_cmd, gate_kw = runs[1]
+    assert "감사관" in gate_cmd[gate_cmd.index("--system-prompt") + 1] and "GateDecision" in gate_cmd[gate_cmd.index("--system-prompt") + 1]
+    assert "PLAN-GOAL" not in gate_kw["input"] and "PLAN-GOAL" not in " ".join(gate_cmd)  # 검수는 플래닝 내용을 보지 못함
+    assert set(json.loads(gate_kw["input"])) == {"strict_omission_check", "brand_facts", "changes"}
+
+    # 모델 미지정 → --model 생략, 다중 메시지는 한 프롬프트로 병합
+    monkeypatch.delenv("CLAUDE_CLI_MODEL")
+    bare = ClaudeCodeLLM()
+    assert "--model" not in bare.build_command("sys")
+    assert "<이전 응답>" in bare._prompt([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}])
+
+    # 오류 처리
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=1, stderr="Not logged in", stdout=""))
+    with pytest.raises(ClaudeCodeError, match="Not logged in"):
+        bare.complete(agent="x", system="s", messages=[{"role": "user", "content": "q"}], schema=Plan)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=0, stderr="", stdout='{"is_error": true, "result": "limit"}'))
+    with pytest.raises(ClaudeCodeError):
+        bare.complete(agent="x", system="s", messages=[{"role": "user", "content": "q"}], schema=Plan)
+    with pytest.raises(ValueError):
+        get_llm("nope")
+    assert AnthropicLLM.__name__ == "AnthropicLLM"  # anthropic_api 백엔드는 SDK 지연 import라 여기서 생성하지 않음
+
+
+# ---------------- 정규화 · 보호 매칭 · 정본 확정 ----------------
+def test_normalize_and_protection():
+    from agents.normalize import canon, compatible
+    from agents.prechecks import is_protected
+
+    assert compatible("hours", "10:00–20:00", "금 10–20") and compatible("hours", "09:30–15:00", "토 09:30–15")
+    assert compatible("hours", "평일·주말 없음", "점심시간은 별도로 운영하지 않습니다.")
+    assert not compatible("hours", "10:00–20:00", "10:00–21:00")
+    assert not compatible("hours", "진료 · 시간 전화 확인", "일요일·공휴일 휴진")
+    assert compatible("address", "서울특별시 서초구 강남대로 605, 휴먼타워 5층", "서울특별시 서초구 강남대로 605 휴먼타워 5층")
+    assert compatible("address", "신사역 4번 출구에서 도보 1분", "신분당선·3호선 신사역 4번 출구에서 도보 1분")
+    assert compatible("other", "2026.08.04", "2026-08-04") and compatible("product", "Re2O 리투오 150mg", "Re2O 150mg")
+    assert not compatible("contact", "02-3444-8585", "02-3444-8586") and canon("hours", "휴진") == "closed"
+
+    from agents.onboarding import PROTECTED_DEFAULTS
+    prof = {"protected_files": list(PROTECTED_DEFAULTS)}
+    for f in ("consultation.html", "assets/js/consult-config.js", "assets/js/consultation.js", "supabase/schema.sql",
+              "supabase/functions/notify/index.ts", "js/supabase-config.js", "admin.html", "CNAME", "privacy.html", "new/a.php"):
+        assert is_protected(f, prof), f
+    for f in ("re2o-consultation-guide/index.html", "index.html", "clinic.html"):
+        assert not is_protected(f, prof), f
+
+
+def test_canonical_source_resolves_conflict(env):
+    cafe = BASE
+    home = "https://re2omyd.com"
+    env["http"].pages[home] = (200, "<p>월·목·금 10:00–20:00</p><p>금요일 10:00–20:00</p><p>공휴일 진료 · 시간 전화 확인</p><p>토 09:30–15</p>")
+    env["http"].pages[cafe] = (200, "<p>금요일 10:00–21:00</p><p>일요일·공휴일 휴진</p><p>토요일 09:30–15:00</p>")
+    fact = lambda k, v, src, q=None: {"type": "hours", "key": k, "value": v, "source": src, "source_quote": q or v}
+    llm = MockLLM({"onboarding_facts": {"facts": [
+        fact("weekday", "월·목·금 10:00–20:00", home), fact("friday", "10:00–20:00", home, "금요일 10:00–20:00"),
+        fact("holiday", "진료 · 시간 전화 확인", home), fact("saturday", "토 09:30–15", home),
+        fact("friday", "10:00–21:00", cafe), fact("holiday", "일요일·공휴일 휴진", cafe), fact("saturday", "09:30–15:00", cafe)]}})
+    ob = Onboarding(llm, env["repo"], env["http"], env["cfg"])
+    state = ob.run(OnboardingInput("리주비놀", ["리주비놀"], home, "x/y", "github_pages", "F", cross_check_urls=[cafe],
+                                   canonical_sources={"hours.friday": cafe, "hours.holiday": cafe}))
+    all_facts = state["brand_facts"]["facts"]
+    facts = {f["key"]: f for f in all_facts if not f.get("derived_from")}
+    assert facts["friday"]["value"] == "10:00–21:00" and facts["friday"]["canonical"] and not facts["friday"]["conflict"]
+    assert facts["holiday"]["value"] == "일요일·공휴일 휴진" and not facts["holiday"]["conflict"]
+    assert not facts["saturday"]["conflict"]          # 표기 차이만 → 오탐 없음
+    assert facts["weekday"]["conflict"]               # 금요일 20:00이 섞인 묶음 값은 인용 금지
+    derived = [f for f in all_facts if f.get("derived_from") == facts["weekday"]["fact_id"]]
+    assert [d["value"] for d in derived] == ["월·목 10:00–20:00"] and not derived[0]["conflict"]  # 금요일만 뺀 파생 팩트
+    mism = [f for f in state["findings"] if f["check"] == "site_fact_mismatch"]
+    assert len(mism) == 3 and all("수정 필요" in f["detail"] for f in mism)  # 레포에 없는 표기 → 출처 단위로 남김
+    assert [f["key"] for f in all_facts if f["conflict"]] == ["weekday"]
+
+
+# ---------------- 셀렉터 폴백 · 오류 덤프 ----------------
+class _Loc:
+    def __init__(self, items):
+        self.items = items
+
+    def count(self):
+        return len(self.items)
+
+
+class _Page:
+    url = "https://chatgpt.com/?temporary-chat=true"
+
+    def __init__(self, present):
+        self.present, self.shots = present, []
+
+    def locator(self, sel):
+        return _Loc([1] if sel in self.present else [])
+
+    def screenshot(self, path, full_page=True):
+        Path(path).write_bytes(b"png")
+        self.shots.append(path)
+
+    def content(self):
+        return "<html>dump</html>"
+
+
+def test_selector_fallback_and_error(tmp_path, caplog):
+    from collector.gpt_runner import GptRunner, SelectorError, clean_url
+
+    sel = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
+    r = GptRunner(sel, tmp_path / "raw", debug_dir=tmp_path / "debug", sleep=lambda s: None, find_timeout_s=2)
+    second = sel["prompt_input"][1]
+    with caplog.at_level("WARNING", logger="geo.collector"):
+        assert r.find(_Page({second}), "prompt_input").count() == 1
+    assert r.used["prompt_input"] == second and "폴백" in caplog.text  # 1순위 실패 시 2순위 사용 + 경고
+    page = _Page(set())
+    with pytest.raises(SelectorError) as e:
+        r.find(page, "send_button")
+    assert e.value.key == "send_button" and e.value.tried == sel["send_button"] and "selectors.json" in str(e.value)
+    assert Path(e.value.debug + ".png").exists() and Path(e.value.debug + ".html").exists()
+    assert clean_url("https://a.com/p?x=1&utm_source=chatgpt.com") == "https://a.com/p?x=1"
+
+
+# ---------------- inline hunk · 파일 단위 불일치 탐지 · 드라이런 ----------------
+def test_inline_hunk_locate_and_dry_run(tmp_path):
+    from agents.geo_audit import locate_hours_mismatch
+    from agents.pipeline import fact_weaknesses
+    from agents.prechecks import PatchError, changed_fragments
+    from deploy.publisher import DryRunPublisher
+
+    ld = '{"@type":"MedicalClinic","openingHoursSpecification":[{"dayOfWeek":"https://schema.org/Friday","opens":"10:00","closes":"20:00"}]}'
+    html = ('<html><head><script type="application/ld+json">' + ld + '</script></head><body><main><dl>'
+            '<div><dt>월·목·금</dt><dd>10:00–20:00</dd></div><div><dt>공휴일</dt><dd>진료 · 시간 전화 확인</dd></div>'
+            '</dl></main></body></html>\n')
+    hits = locate_hours_mismatch(html, "friday", "금요일 10:00–21:00")
+    assert any("월·목·금" in h for h in hits) and "JSON-LD Friday 10:00–20:00" in hits
+    assert locate_hours_mismatch(html, "holiday", "일요일·공휴일 휴진")
+    diff = ("@@ inline @@\n-<dt>월·목·금</dt><dd>10:00–20:00</dd>\n+<dt>월·목</dt><dd>10:00–20:00</dd></div><div><dt>금</dt><dd>10:00–21:00</dd>\n"
+            "@@ inline @@\n-\"closes\":\"20:00\"}]\n+\"closes\":\"21:00\"}]\n")
+    new = apply_unified_diff(html, diff)
+    assert not locate_hours_mismatch(new, "friday", "금요일 10:00–21:00") and new.count("\n") == 1
+    with pytest.raises(PatchError, match="1번"):
+        apply_unified_diff(html, "@@ inline @@\n-10:00–20:00\n+x\n".replace("10:00–20:00", "<div>"))
+    frags = changed_fragments(html, new)
+    assert frags and all(len(f["after"]) < 300 for f in frags)  # 긴 줄에서도 바뀐 부분만
+
+    weak = fact_weaknesses([{"check": "site_fact_mismatch", "file": "index.html", "severity": "high",
+                             "detail": "hours.friday → 정본 '금요일 10:00–21:00'로 수정 필요"}], "리주비놀")
+    assert weak[0].category == "사실 정합성(hours.friday)" and "n=0" in weak[0].competitor_gap_summary
+
+    class Repo:
+        def read(self, f):
+            return html
+
+    res = DryRunPublisher({"protected_files": ["CNAME"]}, Repo(), tmp_path / "dry").publish({"index.html": new}, "msg")
+    assert res.mode == "dry_run" and not res.pushed and Path(res.artifacts[0]).read_text(encoding="utf-8").count("+++ b/index.html") == 1
+    with pytest.raises(ProtectedFileError):
+        DryRunPublisher({"protected_files": ["CNAME"]}, Repo(), tmp_path / "dry").publish({"CNAME": "x"}, "m")
+
+
+def test_dashboard_without_optional_settings(env):
+    """drive_folder_id·dashboard_repo·Drive 자격증명이 비어 있어도 로컬 대시보드는 만들어진다."""
+    cfg, data = env["cfg"], env["data"]
+    cfg.mkdir(parents=True)
+    (cfg / "site_profile.json").write_text(json.dumps({"brand": "리주비놀", "drive_folder_id": "", "dashboard_repo": ""}), encoding="utf-8")
+    (cfg / "audit.json").write_text(json.dumps({"findings": [{"check": "site_fact_mismatch", "severity": "high", "file": "index.html",
+                                                              "detail": "hours.friday → 정본 수정 필요", "auto_fixable": False}]}), encoding="utf-8")
+    out = run_daily(config_dir=cfg, data_dir=data, reports_dir=env["tmp"] / "reports", sample=True)
+    assert out["drive"].startswith("skipped") and out["dashboard_push"].startswith("skipped")
+    html = Path(out["dashboard"]).read_text(encoding="utf-8")
+    assert '"sample": true' in html and "site_fact_mismatch" in html and "hours.friday" in html
+
+
+def test_preflight_reports_connection_failure(tmp_path):
+    """chatgpt.com 접속이 막혀도 traceback 대신 원인이 담긴 보고서를 돌려준다(브라우저 미사용 mock)."""
+    from collector.gpt_runner import GptRunner, preflight
+
+    class Down(_Page):
+        url = ""
+
+        def goto(self, url):
+            raise RuntimeError("net::ERR_TUNNEL_CONNECTION_FAILED at https://chatgpt.com/")
+
+        def title(self):
+            return ""
+
+    sel = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
+    r = GptRunner(sel, tmp_path / "raw", page_factory=lambda: Down(set()), sleep=lambda s: None, debug_dir=tmp_path / "d")
+    rep = preflight(r)
+    assert rep["ok"] is False and "ChatGPT 접속 실패" in rep["error"] and "ERR_TUNNEL" in rep["error"]

@@ -1,0 +1,128 @@
+# 학교 리눅스 서버 이관 가이드
+
+24시간 서버에서 `collect`(2시간마다), `daily`(하루 1회), `weekly`(주 1회)를 돌리는 절차입니다.
+**주간 사이클은 승인 전까지 `--dry-run`으로 등록합니다**(커밋·푸시·배포 없음, `reports/dry_run/`에 패치만 생성).
+
+## 0. 비공개 레포로 옮기기 (로컬 PC)
+
+이 폴더는 이미 로컬 git 커밋이 되어 있습니다. GitHub에서 **Private** 레포를 만든 뒤:
+
+```bash
+git remote add origin git@github.com:<내계정>/rejuvinol-geo.git
+```
+
+```bash
+git push -u origin main
+```
+
+`.env`, `data/`(로그인 프로필·쿠키·수집 DB), `reports/`, `logs/`는 `.gitignore`로 제외됩니다. 사이트 설정(`config/sites/`)은 포함됩니다.
+
+## 1. 서버 설치
+
+```bash
+git clone git@github.com:<내계정>/rejuvinol-geo.git ~/rejuvinol-geo
+```
+
+```bash
+cd ~/rejuvinol-geo && bash scripts/setup_server.sh
+```
+
+스크립트가 하는 일: Python 3.10+ 확인 → `.venv` 생성·패키지 설치 → Playwright Chromium 설치·실행 확인 → `data/`·`logs/` 700, `.env` 600 권한 → `claude` CLI 확인 → mock 스모크 테스트 → crontab 항목 출력.
+Chromium 실행이 실패하면 시스템 라이브러리가 없는 것이니 관리자에게 `sudo .venv/bin/python -m playwright install-deps chromium`을 요청하세요.
+
+## 2. ChatGPT 로그인 옮기기
+
+로그인은 **화면이 있는 로컬 PC에서 1회** 합니다.
+
+```bash
+python scripts/chatgpt_login.py
+```
+
+창이 열리면 로그인 → 터미널에서 Enter. 결과물 두 가지가 생깁니다.
+
+| 결과물 | 옮기는 방법 | 조건 |
+|---|---|---|
+| `data/chatgpt_state.json` (로그인 쿠키) | **권장.** 파일 1개 복사 | PC OS와 무관 |
+| `data/chrome_profile/` (브라우저 프로필 전체) | 폴더 복사 | **로컬 PC도 Linux일 때만.** Windows·macOS 프로필은 쿠키가 OS 키체인으로 암호화돼 서버에서 풀리지 않습니다 |
+
+```bash
+scp data/chatgpt_state.json 서버계정@서버주소:~/rejuvinol-geo/data/
+```
+
+(Linux PC에서 프로필 폴더째 옮길 때)
+
+```bash
+rsync -a --delete data/chrome_profile/ 서버계정@서버주소:~/rejuvinol-geo/data/chrome_profile/
+```
+
+서버에서 권한을 다시 잠급니다.
+
+```bash
+chmod 700 ~/rejuvinol-geo/data ~/rejuvinol-geo/data/chrome_profile; chmod 600 ~/rejuvinol-geo/data/chatgpt_state.json
+```
+
+수집기는 실행할 때마다 쿠키를 주입하고, 끝나면 갱신된 쿠키를 같은 파일에 다시 저장해 로그인 수명을 연장합니다. 로그인이 풀리면(`LoginRequired`) 이 2단계만 반복하면 됩니다.
+
+## 3. `.env` 채우기 (서버)
+
+| 구분 | 항목 | 비고 |
+|---|---|---|
+| **필수(collect)** | `CHATGPT_STORAGE_STATE`, `CHATGPT_HEADLESS=1` | 기본값 그대로 쓰면 됨 |
+| **필수(weekly)** | `LLM_BACKEND=claude_cli`, `CLAUDE_CLI_PATH` | 서버에서 cron과 같은 계정으로 `claude` 1회 로그인. API 키 불필요 |
+| 실배포 때만 | `GITHUB_TOKEN` | `re2omyd-admin/webroot` Contents 쓰기 권한 fine-grained 토큰. `--dry-run` 동안은 비워 둠 |
+| 선택(대시보드 공개) | `DASHBOARD_REPO` | 비우면 `reports/dashboard/index.html`만 로컬 생성 |
+| 선택(Drive 백업) | `DRIVE_FOLDER_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON` | 둘 중 하나라도 비면 업로드 건너뜀 |
+
+`.env`·쿠키 파일은 계정 비밀번호와 같은 수준입니다. `chmod 600 .env`(파일), `chmod 700 data logs`(폴더)를 유지하고, 서버 공용 계정이라면 홈 디렉터리 권한(`chmod 700 ~`)도 확인하세요.
+
+## 4. crontab 등록
+
+`setup_server.sh`가 절대 경로가 채워진 항목을 출력합니다. `INSTALL_CRON=1 bash scripts/setup_server.sh`로 바로 등록하거나 `crontab -e`에 붙여 넣습니다.
+
+```cron
+# 서버 시간대가 UTC면 시각을 9시간 빼서 적으세요(date 로 확인)
+0 */2 * * *  /home/<계정>/rejuvinol-geo/scripts/cron_run.sh collect --target re2omyd
+30 23 * * *  /home/<계정>/rejuvinol-geo/scripts/cron_run.sh daily --target re2omyd
+0 9 * * 1    /home/<계정>/rejuvinol-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
+```
+
+- 로그: `logs/collect.log`, `logs/daily.log`, `logs/weekly.log` (시작·종료 시각과 종료 코드 포함)
+- 앞 회차가 아직 돌고 있으면 이번 회차는 건너뜁니다(`flock`).
+- cron에는 PATH가 거의 없으므로 `claude`는 `.env`의 `CLAUDE_CLI_PATH`에 절대 경로로 넣습니다.
+- 실배포 승인 후에는 `weekly` 줄의 `--dry-run`을 지우고 `.env`에 `GITHUB_TOKEN`을 채웁니다.
+
+## 5. 서버 스모크 테스트
+
+설치 직후 순서대로 실행합니다.
+
+```bash
+cd ~/rejuvinol-geo && .venv/bin/python -m pytest -q
+```
+
+질문 없이 로그인·임시채팅·입력창만 점검(스크린샷: `data/re2omyd/debug/*_preflight.png`):
+
+```bash
+.venv/bin/python run.py collect --target re2omyd --preflight
+```
+
+`"ok": true`가 나오면 실제 1회 수집:
+
+```bash
+scripts/cron_run.sh collect --target re2omyd && tail -20 logs/collect.log
+```
+
+대시보드 로컬 빌드 확인:
+
+```bash
+.venv/bin/python run.py dashboard --target re2omyd
+```
+
+## 문제 해결
+
+| 증상 | 원인·조치 |
+|---|---|
+| `LoginRequired` | 쿠키 만료 → 2단계 반복 |
+| `SelectorError: 'prompt_input' …` | ChatGPT 화면 구조 변경 → `data/re2omyd/debug/`의 PNG/HTML을 보고 `config/selectors.json` 해당 키에 후보 추가(위에서부터 순서대로 시도) |
+| `TemporaryChatError` | 임시채팅 확인 실패(기록이 계정에 남지 않도록 중단) → `temp_chat_*` 셀렉터 확인 |
+| `ChatGPT 접속 실패` / Cloudflare 확인 화면 | 서버 IP·헤드리스 차단 가능성 → `.env`에 `CHATGPT_HEADLESS=0`, crontab 명령 앞에 `xvfb-run -a` (관리자에게 `xvfb` 설치 요청) |
+| `claude CLI 종료 코드 …` | 서버에서 cron 계정으로 `claude` 재로그인, `CLAUDE_CLI_PATH` 확인 |

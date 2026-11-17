@@ -1,0 +1,85 @@
+{
+  "_note": "ChatGPT DOM 셀렉터 후보 목록. 각 키는 위에서부터 순서대로 시도하고, 1순위가 아닌 후보가 쓰이면 경고 로그를 남긴다. 실브라우저에서 검증되지 않은 추정값이므로 `python run.py collect --preflight` 결과와 data/<target>/debug/ 덤프를 보고 고친다.",
+  "chat_url": "https://chatgpt.com/",
+  "temp_chat_url": "https://chatgpt.com/?temporary-chat=true",
+  "temp_chat_url_marker": "temporary-chat=true",
+  "logged_out_indicator": [
+    "[data-testid='login-button']",
+    "button:has-text('로그인')",
+    "button:has-text('Log in')",
+    "a[href*='auth/login']"
+  ],
+  "temp_chat_active_indicator": [
+    "[data-testid*='temporary-chat']",
+    "h1:has-text('임시 채팅')",
+    "h1:has-text('Temporary Chat')",
+    "text=/임시 채팅|Temporary Chat/"
+  ],
+  "temp_chat_toggle": [
+    "button[aria-label*='임시 채팅']",
+    "button[aria-label*='Temporary']",
+    "button:has-text('임시 채팅')",
+    "button:has-text('Temporary')"
+  ],
+  "prompt_input": [
+    "#prompt-textarea",
+    "div[contenteditable='true'].ProseMirror",
+    "div[contenteditable='true'][role='textbox']",
+    "textarea[name='prompt-textarea']",
+    "form textarea"
+  ],
+  "send_button": [
+    "[data-testid='send-button']",
+    "#composer-submit-button",
+    "button[aria-label*='프롬프트 보내기']",
+    "button[aria-label*='Send prompt']",
+    "button[aria-label*='보내기']",
+    "button[aria-label*='Send']"
+  ],
+  "stop_button": [
+    "[data-testid='stop-button']",
+    "button[aria-label*='스트리밍 중지']",
+    "button[aria-label*='Stop streaming']",
+    "button[aria-label*='중지']",
+    "button[aria-label*='Stop']"
+  ],
+  "assistant_message": [
+    "[data-message-author-role='assistant']",
+    "article[data-testid^='conversation-turn'] .markdown",
+    "div.agent-turn .markdown"
+  ],
+  "answer_done_indicator": [
+    "[data-testid='copy-turn-action-button']",
+    "button[aria-label*='복사']",
+    "button[aria-label*='Copy']"
+  ],
+  "sources_button": [
+    "button:has-text('출처')",
+    "button:has-text('Sources')",
+    "button[aria-label*='출처']",
+    "button[aria-label*='Sources']",
+    "[data-testid*='sources'] button"
+  ],
+  "sources_panel": [
+    "[data-testid='screen-threadFlyOut']",
+    "aside:has(a[href^='http'])",
+    "[role='dialog']:has(a[href^='http'])"
+  ],
+  "sources_link": ["a[href^='http']"],
+  "sources_thinking_section": [
+    "section:has-text('더 보기')",
+    "section:has-text('More')",
+    "section:has-text('참고')"
+  ],
+  "sources_close": [
+    "[data-testid='close-button']",
+    "button[aria-label*='닫기']",
+    "button[aria-label*='Close']"
+  ],
+  "inline_citation_link": ["a[href^='http']"],
+  "followup_chip": [
+    "[data-testid='suggested-follow-up']",
+    "[data-testid*='follow-up'] button",
+    "button[data-testid*='suggestion']"
+  ]
+}

@@ -1,0 +1,769 @@
+{
+  "brand": "리주비놀",
+  "generated_at": "2026-11-17T07:53:46",
+  "sources": [
+    "https://mydcompany.cafe24.com/sinsa/",
+    "https://re2omyd.com",
+    "repo:404.html",
+    "repo:CONSULTATION_SETUP.md",
+    "repo:README.md",
+    "repo:clinic.html",
+    "repo:doctor.html",
+    "repo:index.html",
+    "repo:media.html",
+    "repo:re2o-consultation-guide/index.html",
+    "repo:re2o-schedule-recovery-guide/index.html",
+    "repo:re2o.html"
+  ],
+  "facts": [
+    {
+      "fact_id": "F001",
+      "type": "hours",
+      "key": "weekday",
+      "value": "월·목·금 10:00–20:00",
+      "source": "https://re2omyd.com",
+      "source_quote": "TODAY & HOURS 월·목·금 10:00–20:00 수 14:00–20:00 토 09:30–15:00 화·일 휴진",
+      "conflict": true,
+      "conflict_note": "정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치"
+    },
+    {
+      "fact_id": "F002",
+      "type": "hours",
+      "key": "wednesday",
+      "value": "수 14:00–20:00",
+      "source": "https://re2omyd.com",
+      "source_quote": "수 14:00–20:00",
+      "conflict": false
+    },
+    {
+      "fact_id": "F003",
+      "type": "hours",
+      "key": "saturday",
+      "value": "토 09:30–15:00",
+      "source": "https://re2omyd.com",
+      "source_quote": "토 09:30–15:00",
+      "conflict": false
+    },
+    {
+      "fact_id": "F004",
+      "type": "hours",
+      "key": "closed",
+      "value": "화·일 휴진",
+      "source": "https://re2omyd.com",
+      "source_quote": "화·일 휴진",
+      "conflict": false
+    },
+    {
+      "fact_id": "F005",
+      "type": "hours",
+      "key": "lunch",
+      "value": "점심시간 평일·주말 없음",
+      "source": "https://re2omyd.com",
+      "source_quote": "점심시간 평일·주말 없음",
+      "conflict": false
+    },
+    {
+      "fact_id": "F006",
+      "type": "address",
+      "key": "main",
+      "value": "서울특별시 서초구 강남대로 605, 휴먼타워 5층",
+      "source": "https://re2omyd.com",
+      "source_quote": "주소 서울특별시 서초구 강남대로 605, 휴먼타워 5층",
+      "conflict": false
+    },
+    {
+      "fact_id": "F007",
+      "type": "address",
+      "key": "directions",
+      "value": "신사역 4번 출구에서 도보 1분",
+      "source": "https://re2omyd.com",
+      "source_quote": "위치 신사역 4번 출구에서 도보 1분",
+      "conflict": true,
+      "conflict_note": "https://mydcompany.cafe24.com/sinsa/: '지하철 3호선 신사역 4번 출구 인근'"
+    },
+    {
+      "fact_id": "F008",
+      "type": "contact",
+      "key": "phone",
+      "value": "02-3444-8585",
+      "source": "https://re2omyd.com",
+      "source_quote": "전화 02-3444-8585",
+      "conflict": false
+    },
+    {
+      "fact_id": "F009",
+      "type": "other",
+      "key": "business_registration_number",
+      "value": "114-90-89720",
+      "source": "https://re2omyd.com",
+      "source_quote": "사업자등록번호 114-90-89720",
+      "conflict": false
+    },
+    {
+      "fact_id": "F010",
+      "type": "other",
+      "key": "clinic_name",
+      "value": "마이디피부과의원 신사점",
+      "source": "https://re2omyd.com",
+      "source_quote": "MY : D 마이디피부과의원 신사점 MYD DERMATOLOGY CLINIC",
+      "conflict": false
+    },
+    {
+      "fact_id": "F011",
+      "type": "doctor",
+      "key": "title",
+      "value": "마이디피부과 신사점 대표원장 · 피부과 전문의",
+      "source": "https://re2omyd.com",
+      "source_quote": "안봉균 원장 마이디피부과 신사점 대표원장 · 피부과 전문의",
+      "conflict": false
+    },
+    {
+      "fact_id": "F012",
+      "type": "doctor",
+      "key": "specialist",
+      "value": "세브란스병원 피부과 전문의 과정",
+      "source": "https://re2omyd.com",
+      "source_quote": "세브란스병원 피부과 전문의 과정을 거쳤으며, 2026년 휴메딕스 Re2O 자문위원단에 위촉되었습니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F013",
+      "type": "treatment",
+      "key": "re2o",
+      "value": "Re2O(리투오)",
+      "source": "https://re2omyd.com",
+      "source_quote": "신사 마이디피부과에서는 Re2O(리투오) 상담과 시술을 진행합니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F014",
+      "type": "product",
+      "key": "re2o_150mg",
+      "value": "Re2O 150mg",
+      "source": "https://re2omyd.com",
+      "source_quote": "Re2O 150mg과 Re2O Fine 50mg을 피부 상태와 시술 부위에 따라 적용하며",
+      "conflict": false
+    },
+    {
+      "fact_id": "F015",
+      "type": "product",
+      "key": "re2o_fine_50mg",
+      "value": "Re2O Fine 50mg",
+      "source": "https://re2omyd.com",
+      "source_quote": "Re2O 150mg과 Re2O Fine 50mg을 피부 상태와 시술 부위에 따라 적용하며",
+      "conflict": false
+    },
+    {
+      "fact_id": "F016",
+      "type": "address",
+      "key": "lot_number",
+      "value": "서울특별시 서초구 잠원동 20-9 휴먼타워 5층",
+      "source": "repo:clinic.html",
+      "source_quote": "지번: 서울특별시 서초구 잠원동 20-9 휴먼타워 5층",
+      "conflict": false
+    },
+    {
+      "fact_id": "F017",
+      "type": "address",
+      "key": "directions",
+      "value": "신분당선·3호선 신사역 4번 출구에서 도보 1분",
+      "source": "repo:clinic.html",
+      "source_quote": "지하철 신분당선·3호선 신사역 4번 출구에서 도보 1분",
+      "conflict": true,
+      "conflict_note": "https://mydcompany.cafe24.com/sinsa/: '지하철 3호선 신사역 4번 출구 인근'"
+    },
+    {
+      "fact_id": "F018",
+      "type": "other",
+      "key": "department",
+      "value": "피부과",
+      "source": "repo:clinic.html",
+      "source_quote": "진료과목 피부과",
+      "conflict": false
+    },
+    {
+      "fact_id": "F019",
+      "type": "doctor",
+      "key": "name",
+      "value": "안봉균",
+      "source": "repo:clinic.html",
+      "source_quote": "대표원장 안봉균 진료과목 피부과",
+      "conflict": false
+    },
+    {
+      "fact_id": "F020",
+      "type": "doctor",
+      "key": "education_undergrad",
+      "value": "연세대학교 의과대학 졸업",
+      "source": "repo:doctor.html",
+      "source_quote": "01 연세대학교 의과대학 졸업",
+      "conflict": false
+    },
+    {
+      "fact_id": "F021",
+      "type": "doctor",
+      "key": "exchange_student",
+      "value": "미국 THOMAS JEFFERSON 의과대학 교환학생",
+      "source": "repo:doctor.html",
+      "source_quote": "02 미국 THOMAS JEFFERSON 의과대학 교환학생",
+      "conflict": false
+    },
+    {
+      "fact_id": "F022",
+      "type": "doctor",
+      "key": "education_graduate",
+      "value": "연세대학교 의과대학원 졸업",
+      "source": "repo:doctor.html",
+      "source_quote": "03 연세대학교 의과대학원 졸업",
+      "conflict": false
+    },
+    {
+      "fact_id": "F023",
+      "type": "doctor",
+      "key": "training_ucsf",
+      "value": "미국 UCSF 대학 피부과 연수",
+      "source": "repo:doctor.html",
+      "source_quote": "04 미국 UCSF 대학 피부과 연수",
+      "conflict": false
+    },
+    {
+      "fact_id": "F024",
+      "type": "doctor",
+      "key": "specialist",
+      "value": "세브란스병원 피부과 전문의",
+      "source": "repo:doctor.html",
+      "source_quote": "05 세브란스병원 피부과 전문의",
+      "conflict": false
+    },
+    {
+      "fact_id": "F025",
+      "type": "doctor",
+      "key": "career_armed_forces_hospital",
+      "value": "국군수도병원 피부과장",
+      "source": "repo:doctor.html",
+      "source_quote": "06 국군수도병원 피부과장",
+      "conflict": false
+    },
+    {
+      "fact_id": "F026",
+      "type": "doctor",
+      "key": "career_zaytun_hospital",
+      "value": "이라크 자이툰병원 피부과장",
+      "source": "repo:doctor.html",
+      "source_quote": "07 이라크 자이툰병원 피부과장",
+      "conflict": false
+    },
+    {
+      "fact_id": "F027",
+      "type": "doctor",
+      "key": "career_oracle_gangnam",
+      "value": "오라클피부과 강남점 원장",
+      "source": "repo:doctor.html",
+      "source_quote": "08 오라클피부과 강남점 원장",
+      "conflict": false
+    },
+    {
+      "fact_id": "F028",
+      "type": "doctor",
+      "key": "career_myd_yangjae",
+      "value": "전 마이디피부과 양재점 원장",
+      "source": "repo:doctor.html",
+      "source_quote": "09 전 마이디피부과 양재점 원장",
+      "conflict": false
+    },
+    {
+      "fact_id": "F029",
+      "type": "doctor",
+      "key": "membership_kds",
+      "value": "대한피부과학회 정회원",
+      "source": "repo:doctor.html",
+      "source_quote": "10 대한피부과학회 정회원",
+      "conflict": false
+    },
+    {
+      "fact_id": "F030",
+      "type": "doctor",
+      "key": "membership_practitioners",
+      "value": "대한피부과 개원의협의회 정회원",
+      "source": "repo:doctor.html",
+      "source_quote": "11 대한피부과 개원의협의회 정회원",
+      "conflict": false
+    },
+    {
+      "fact_id": "F031",
+      "type": "doctor",
+      "key": "current_academic_committee",
+      "value": "현) 대한피부과의사회 학술위원회 위원",
+      "source": "repo:doctor.html",
+      "source_quote": "12 현) 대한피부과의사회 학술위원회 위원",
+      "conflict": false
+    },
+    {
+      "fact_id": "F032",
+      "type": "doctor",
+      "key": "current_planning_committee",
+      "value": "현) 대한피부과의사회 기획정책위원회 위원",
+      "source": "repo:doctor.html",
+      "source_quote": "13 현) 대한피부과의사회 기획정책위원회 위원",
+      "conflict": false
+    },
+    {
+      "fact_id": "F033",
+      "type": "doctor",
+      "key": "current_antiaging_society",
+      "value": "현) 대한항노화학회 상임 홍보이사",
+      "source": "repo:doctor.html",
+      "source_quote": "14 현) 대한항노화학회 상임 홍보이사",
+      "conflict": false
+    },
+    {
+      "fact_id": "F034",
+      "type": "hours",
+      "key": "weekly_schedule",
+      "value": "월 10–20 / 화 휴진 / 수 14–20 / 목 10–20 / 금 10–20 / 토 09:30–15 / 일 휴진",
+      "source": "repo:README.md",
+      "source_quote": "월 10–20 / 화 휴진 / 수 14–20 / 목 10–20 / 금 10–20 / 토 09:30–15 / 일 휴진",
+      "conflict": true,
+      "conflict_note": "정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치"
+    },
+    {
+      "fact_id": "F035",
+      "type": "contact",
+      "key": "threads",
+      "value": "https://www.threads.com/@wilbedoc",
+      "source": "repo:README.md",
+      "source_quote": "Threads: https://www.threads.com/@wilbedoc",
+      "conflict": false
+    },
+    {
+      "fact_id": "F036",
+      "type": "other",
+      "key": "info_verified_date",
+      "value": "2026-08-04",
+      "source": "repo:README.md",
+      "source_quote": "최종 정보 확인일: **2026-08-04**",
+      "conflict": false
+    },
+    {
+      "fact_id": "F037",
+      "type": "other",
+      "key": "manufacturer",
+      "value": "엘앤씨바이오",
+      "source": "repo:media.html",
+      "source_quote": "엘앤씨바이오 원문 보기",
+      "conflict": false
+    },
+    {
+      "fact_id": "F038",
+      "type": "doctor",
+      "key": "lecture_ecm_2026",
+      "value": "2026.03.23 재생치료의 미래를 여는 ECM",
+      "source": "repo:media.html",
+      "source_quote": "LECTURE 2026.03.23 재생치료의 미래를 여는 ECM",
+      "conflict": false
+    },
+    {
+      "fact_id": "F039",
+      "type": "doctor",
+      "key": "lecture_koreaderma_prs_2025",
+      "value": "2025.11.12 KoreaDerma 2025·PRS KOREA 2025 Re2O 강연",
+      "source": "repo:media.html",
+      "source_quote": "LECTURE 2025.11.12 KoreaDerma 2025·PRS KOREA 2025 Re2O 강연",
+      "conflict": false
+    },
+    {
+      "fact_id": "F040",
+      "type": "other",
+      "key": "price_disclosure",
+      "value": "홈페이지에는 가격 숫자를 공개하지 않습니다.",
+      "source": "repo:re2o-consultation-guide/index.html",
+      "source_quote": "비용 확인 홈페이지에는 가격 숫자를 공개하지 않습니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F041",
+      "type": "other",
+      "key": "page_updated",
+      "value": "2026.09.18",
+      "source": "repo:re2o-consultation-guide/index.html",
+      "source_quote": "최종 업데이트: 2026.09.18",
+      "conflict": true,
+      "conflict_note": "repo:re2o-schedule-recovery-guide/index.html: '2026-09-29'"
+    },
+    {
+      "fact_id": "F042",
+      "type": "other",
+      "key": "reference_study",
+      "value": "PubMed PMID 41828422 — phADM 무작위 split-face 임상시험",
+      "source": "repo:re2o-schedule-recovery-guide/index.html",
+      "source_quote": "PubMed PMID 41828422 — phADM 무작위 split-face 임상시험",
+      "conflict": false
+    },
+    {
+      "fact_id": "F043",
+      "type": "other",
+      "key": "page_updated",
+      "value": "2026-09-29",
+      "source": "repo:re2o-schedule-recovery-guide/index.html",
+      "source_quote": "최종 업데이트: 2026-09-29.",
+      "conflict": true,
+      "conflict_note": "repo:re2o-consultation-guide/index.html: '2026.09.18'"
+    },
+    {
+      "fact_id": "F044",
+      "type": "product",
+      "key": "re2o_150mg",
+      "value": "Re2O 리투오 150mg",
+      "source": "repo:re2o.html",
+      "source_quote": "Re2O 리투오 150mg 피부 상태와 시술 목적에 따라 손주사, 캐뉼라 또는 인젝터 방식 등으로 적용할 수 있습니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F045",
+      "type": "product",
+      "key": "re2o_fine_50mg",
+      "value": "Re2O FINE 리투오 파인 50mg",
+      "source": "repo:re2o.html",
+      "source_quote": "Re2O FINE 리투오 파인 50mg 보다 미세한 입자의 제품으로",
+      "conflict": false
+    },
+    {
+      "fact_id": "F046",
+      "type": "other",
+      "key": "re2o_alias",
+      "value": "엘라비에 리투오",
+      "source": "repo:re2o.html",
+      "source_quote": "Re2O의 한글 표기가 리투오이며, 엘라비에 리투오라는 이름으로도 검색됩니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F047",
+      "type": "treatment",
+      "key": "method_cannula",
+      "value": "캐뉼라",
+      "source": "repo:re2o.html",
+      "source_quote": "01 캐뉼라 작은 진입점을 통해 캐뉼라를 사용하여 비교적 넓은 층에 분포시키는 방식입니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F048",
+      "type": "treatment",
+      "key": "method_manual_injection",
+      "value": "손주사",
+      "source": "repo:re2o.html",
+      "source_quote": "02 손주사 의료진이 주사로 부위와 깊이를 조절하며 직접 주입하는 방식입니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F049",
+      "type": "treatment",
+      "key": "method_dermashine",
+      "value": "더마샤인 인젝터",
+      "source": "repo:re2o.html",
+      "source_quote": "03 더마샤인 인젝터 다침 인젝터 장비를 이용해 정해진 부위에 전달하는 방식입니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F050",
+      "type": "treatment",
+      "key": "method_mirajet",
+      "value": "미라젯",
+      "source": "repo:re2o.html",
+      "source_quote": "04 미라젯 압력을 이용해 약물을 전달하는 장비 방식입니다.",
+      "conflict": false
+    },
+    {
+      "fact_id": "F051",
+      "type": "hours",
+      "key": "friday",
+      "value": "금요일 10:00–21:00",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "금요일 10:00–21:00",
+      "conflict": false,
+      "canonical": true
+    },
+    {
+      "fact_id": "F052",
+      "type": "hours",
+      "key": "holiday",
+      "value": "일요일·공휴일 휴진",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "일요일·공휴일 휴진",
+      "conflict": false,
+      "canonical": true
+    },
+    {
+      "fact_id": "F053",
+      "type": "hours",
+      "key": "weekday",
+      "value": "월·목 10:00–20:00",
+      "source": "https://re2omyd.com",
+      "source_quote": "TODAY & HOURS 월·목·금 10:00–20:00 수 14:00–20:00 토 09:30–15:00 화·일 휴진",
+      "conflict": false,
+      "derived_from": "F001",
+      "derivation": "F001에서 정본으로 대체된 '금' 제외"
+    }
+  ],
+  "mismatches": [
+    {
+      "type": "hours",
+      "key": "friday",
+      "canonical_value": "금요일 10:00–21:00",
+      "canonical_source": "https://mydcompany.cafe24.com/sinsa/",
+      "found": [
+        {
+          "source": "https://re2omyd.com",
+          "value": "월·목·금 10:00–20:00"
+        },
+        {
+          "source": "https://re2omyd.com",
+          "value": "금 10:00–20:00"
+        },
+        {
+          "source": "repo:README.md",
+          "value": "월 10–20 / 화 휴진 / 수 14–20 / 목 10–20 / 금 10–20 / 토 09:30–15 / 일 휴진"
+        }
+      ],
+      "canonical_fact_id": "F051"
+    },
+    {
+      "type": "hours",
+      "key": "holiday",
+      "canonical_value": "일요일·공휴일 휴진",
+      "canonical_source": "https://mydcompany.cafe24.com/sinsa/",
+      "found": [
+        {
+          "source": "https://re2omyd.com",
+          "value": "공휴일 진료 · 시간 전화 확인"
+        }
+      ],
+      "canonical_fact_id": "F052"
+    }
+  ],
+  "cross_domain_facts": [
+    {
+      "type": "hours",
+      "key": "wednesday",
+      "value": "수요일 14:00–20:00",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "수요일 14:00–20:00",
+      "conflict": false
+    },
+    {
+      "type": "hours",
+      "key": "saturday",
+      "value": "토요일 09:30–15:00",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "토요일 09:30–15:00",
+      "conflict": false
+    },
+    {
+      "type": "hours",
+      "key": "closed",
+      "value": "화요일 휴진",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "화요일 휴진",
+      "conflict": false
+    },
+    {
+      "type": "hours",
+      "key": "lunch",
+      "value": "점심시간은 별도로 운영하지 않습니다.",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "점심시간은 별도로 운영하지 않습니다.",
+      "conflict": false
+    },
+    {
+      "type": "address",
+      "key": "main",
+      "value": "서울특별시 서초구 강남대로 605 휴먼타워 5층",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "LOCATION 마이디피부과의원 신사점 서울특별시 서초구 강남대로 605 휴먼타워 5층",
+      "conflict": false
+    },
+    {
+      "type": "address",
+      "key": "directions",
+      "value": "지하철 3호선 신사역 4번 출구 인근",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "지하철 3호선 신사역 4번 출구 인근",
+      "conflict": false
+    },
+    {
+      "type": "contact",
+      "key": "phone",
+      "value": "02-3444-8585",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "대표원장 안봉균 · 대표전화 02-3444-8585",
+      "conflict": false
+    },
+    {
+      "type": "other",
+      "key": "department",
+      "value": "피부과",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "진료과목 피부과",
+      "conflict": false
+    },
+    {
+      "type": "doctor",
+      "key": "title",
+      "value": "안봉균 대표원장 마이디피부과 신사점 · 피부과 전문의",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "안봉균 대표원장 마이디피부과 신사점 · 피부과 전문의",
+      "conflict": false
+    },
+    {
+      "type": "doctor",
+      "key": "training_ucsf",
+      "value": "미국 UCSF 대학 피부과 연수",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "미국 UCSF 대학 피부과 연수 경력이 있습니다.",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "thermage",
+      "value": "써마지",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "써마지 슈링크 주름·탄력",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "shrink",
+      "value": "슈링크",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "써마지 슈링크 주름·탄력",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "prp",
+      "value": "PRP",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "PRP 피부재생 스킨부스터·피부재생 시술 안내",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "re2o",
+      "value": "리투오(Re2O)",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "리투오(Re2O) 리투오 시술과 제품 정보 알아보기",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "botox",
+      "value": "보톡스",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "보톡스 필러 보톡스·필러 시술 안내",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "filler",
+      "value": "필러",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "보톡스 필러 보톡스·필러 시술 안내",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "skin_botox",
+      "value": "스킨보톡스",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "스킨보톡스 스킨보톡스 시술 안내와 주의사항 보기",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "fraxel",
+      "value": "프락셀",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "흉터·모공 프락셀 아그네스",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "agnes",
+      "value": "아그네스",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "흉터·모공 프락셀 아그네스",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "pigment_laser",
+      "value": "색소레이저",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "색소레이저 V빔레이저 IPL 여드름",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "vbeam",
+      "value": "V빔레이저",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "색소레이저 V빔레이저 IPL 여드름",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "ipl",
+      "value": "IPL",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "색소레이저 V빔레이저 IPL 여드름",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "skin_scaling",
+      "value": "스킨스케일링",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "스킨스케일링 민감성 피부 웨딩케어",
+      "conflict": false
+    },
+    {
+      "type": "treatment",
+      "key": "wedding_care",
+      "value": "웨딩케어",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "스킨스케일링 민감성 피부 웨딩케어",
+      "conflict": false
+    }
+  ],
+  "warnings": [
+    "원문 검증 실패로 제외: doctor.advisory_re2o='2026년 휴메딕스 Re2O 자문위원단 위촉' (https://re2omyd.com)",
+    "원문 검증 실패로 제외: doctor.lecture_koreaderma_prs_2025='KoreaDerma 2025와 PRS KOREA 2025에서 ECM과 Re2O를 주제로 강연' (https://re2omyd.com)",
+    "원문 검증 실패로 제외: doctor.advisory_re2o='2026년 휴메딕스 Re2O 자문위원단 위촉' (repo:index.html)",
+    "원문 검증 실패로 제외: doctor.lecture_koreaderma_prs_2025='KoreaDerma 2025와 PRS KOREA 2025에서 ECM과 Re2O를 주제로 강연' (repo:index.html)",
+    "원문 검증 실패로 제외: hours.weekday='월요일 10:00–20:00 / 목요일 10:00–20:00' (repo:clinic.html)",
+    "원문 검증 실패로 제외: hours.closed='화요일 휴진, 일요일 휴진' (repo:clinic.html)",
+    "원문 검증 실패로 제외: doctor.lecture_antiaging_summer_2026='2026.06 대한피부항노화학회 하계학술대회 발표' (repo:doctor.html)",
+    "원문 검증 실패로 제외: doctor.advisory_re2o='2026.04 휴메딕스 Re2O 자문위원단 위촉' (repo:doctor.html)",
+    "원문 검증 실패로 제외: doctor.lecture_kscdt_spring_2026='2026.03 대한임상피부치료연구회 춘계심포지엄 강연' (repo:doctor.html)",
+    "원문 검증 실패로 제외: doctor.lecture_koreaderma_prs_2025='2025.11 KoreaDerma 2025·PRS KOREA 2025 Re2O 강연' (repo:doctor.html)",
+    "원문 검증 실패로 제외: hours.lunch='점심시간은 평일·주말 모두 없음' (repo:README.md)",
+    "원문 검증 실패로 제외: hours.holiday='공휴일은 “진료”로 표시되어 있으나 시간이 없음' (repo:README.md)",
+    "원문 검증 실패로 제외: product.re2o_150mg='Re2O® 리투오 인체조직 150mg 타입' (repo:media.html)",
+    "원문 검증 실패로 제외: doctor.advisory_re2o='2026.04.09 휴메딕스 Re2O 자문위원단(피부과 전문의 7인) 포함' (repo:media.html)",
+    "원문 검증 실패로 제외: doctor.lecture_kscdt_spring_2026='2026.03.08 대한임상피부치료연구회 제25차 춘계심포지엄' (repo:media.html)",
+    "원문 검증 실패로 제외: hours.weekday='월요일 10:00–20:00 / 목요일 10:00–20:00' (https://mydcompany.cafe24.com/sinsa/)",
+    "원문 검증 실패로 제외: doctor.education='연세대학교 의과대학과 의과대학원 졸업' (https://mydcompany.cafe24.com/sinsa/)",
+    "원문 검증 실패로 제외: doctor.specialist='세브란스병원 피부과 전문의 과정 수련' (https://mydcompany.cafe24.com/sinsa/)",
+    "원문 검증 실패로 제외: doctor.career_armed_forces_zaytun='국군수도병원과 이라크 자이툰병원 피부과장 역임' (https://mydcompany.cafe24.com/sinsa/)",
+    "원문 검증 실패로 제외: doctor.advisory_re2o='2026년 Re2O 자문위원단 위촉' (https://mydcompany.cafe24.com/sinsa/)",
+    "원문 검증 실패로 제외: doctor.lecture_koreaderma_prs_2025='2025년 KoreaDerma·PRS KOREA 학술행사 발표' (https://mydcompany.cafe24.com/sinsa/)",
+    "정본 확정 hours.friday='금요일 10:00–21:00' (https://mydcompany.cafe24.com/sinsa/) · 사이트 수정 필요 3곳",
+    "정본 확정 hours.holiday='일요일·공휴일 휴진' (https://mydcompany.cafe24.com/sinsa/) · 사이트 수정 필요 1곳",
+    "불일치 경고 F001 hours.weekday: '월·목·금 10:00–20:00' vs 정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치",
+    "불일치 경고 F007 address.directions: '신사역 4번 출구에서 도보 1분' vs https://mydcompany.cafe24.com/sinsa/: '지하철 3호선 신사역 4번 출구 인근'",
+    "불일치 경고 F017 address.directions: '신분당선·3호선 신사역 4번 출구에서 도보 1분' vs https://mydcompany.cafe24.com/sinsa/: '지하철 3호선 신사역 4번 출구 인근'",
+    "불일치 경고 F034 hours.weekly_schedule: '월 10–20 / 화 휴진 / 수 14–20 / 목 10–20 / 금 10–20 / 토 09:30–15 / 일 휴진' vs 정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치",
+    "불일치 경고 F041 other.page_updated: '2026.09.18' vs repo:re2o-schedule-recovery-guide/index.html: '2026-09-29'",
+    "불일치 경고 F043 other.page_updated: '2026-09-29' vs repo:re2o-consultation-guide/index.html: '2026.09.18'",
+    "파생 팩트 F053 hours.weekday='월·목 10:00–20:00' (F001에서 '금' 제외)"
+  ]
+}

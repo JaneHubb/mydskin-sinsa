@@ -1,0 +1,48 @@
+{
+  "_note": "실운영 초기 타깃 시드. `python run.py onboard --target <id>`가 이 값을 읽는다. 사이트별 설정은 config_dir에 생성된다.",
+  "re2omyd": {
+    "brand": "리주비놀",
+    "brand_aliases": [
+      "리주비놀",
+      "re2omyd"
+    ],
+    "keywords": [
+      "리주비놀"
+    ],
+    "homepage_url": "https://re2omyd.com",
+    "repo": "re2omyd-admin/webroot",
+    "deploy_mode": "github_pages",
+    "remote_path": "/",
+    "cross_check_urls": [
+      "https://mydcompany.cafe24.com/sinsa/"
+    ],
+    "drive_folder_id": "",
+    "dashboard_repo": "",
+    "config_dir": "config/sites/re2omyd",
+    "notes": "정적 HTML. CNAME·privacy.html·Supabase 상담게시판 보호 필수.",
+    "canonical_sources": {
+      "hours.friday": "https://mydcompany.cafe24.com/sinsa/",
+      "hours.holiday": "https://mydcompany.cafe24.com/sinsa/"
+    }
+  },
+  "sinsa": {
+    "brand": "리주비놀",
+    "brand_aliases": [
+      "리주비놀"
+    ],
+    "keywords": [
+      "리주비놀"
+    ],
+    "homepage_url": "https://mydcompany.cafe24.com/sinsa/",
+    "repo": "",
+    "deploy_mode": "cafe24_sftp",
+    "remote_path": "/sinsa/",
+    "cross_check_urls": [
+      "https://re2omyd.com"
+    ],
+    "drive_folder_id": "",
+    "dashboard_repo": "",
+    "config_dir": "config/sites/sinsa",
+    "notes": "루트 sitemap.xml HTTP 500, 구버전 /new/*.php 색인 우선 이슈, re2omyd.com과 금요일·공휴일 진료시간 불일치 점검 대상. repo에는 /sinsa/ 소스를 관리하는 GitHub 레포(owner/name)를 채운다."
+  }
+}
