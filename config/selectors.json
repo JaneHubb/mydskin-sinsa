@@ -1,5 +1,5 @@
 {
-  "_note": "ChatGPT DOM 셀렉터 후보 목록. 각 키는 위에서부터 순서대로 시도하고, 1순위가 아닌 후보가 쓰이면 경고 로그를 남긴다. 답변은 '대화 턴(turn)'을 찾아 사용자 턴(user_turn_marker: 메시지 편집 버튼)과 어시스턴트 턴(answer_done_indicator: 메시지 복사·소리 내어 읽기, 또는 assistant_body)을 구분해 마지막 어시스턴트 턴의 본문만 추출한다. 턴 컨테이너를 못 찾으면 assistant_message 후보(본문 블록)로 폴백한다. `python run.py collect --preflight` 결과와 data/<site>/debug/ 덤프를 보고 고친다.",
+  "_note": "ChatGPT DOM 셀렉터 후보 목록. 각 키는 위에서부터 순서대로 시도하고, 1순위가 아닌 후보가 쓰이면 경고 로그를 남긴다. 답변은 '대화 턴(turn)'을 찾아 사용자 턴(user_turn_marker: 메시지 편집 버튼)과 어시스턴트 턴(answer_done_indicator: 메시지 복사·소리 내어 읽기, 또는 assistant_body)을 구분해 마지막 어시스턴트 턴의 본문만 추출한다. 턴 컨테이너를 못 찾으면 assistant_message 후보(본문 블록)로 폴백한다. `python run.py collect --preflight` 결과와 data/<site>/debug/ 덤프를 보고 고친다. 2026-11 UI: 질문·답변이 한 턴 컨테이너(div[data-turn-key])에 함께 있고, 답변 본문은 [data-response-body], 완료는 [data-talvt-turn-state='complete']로 판정한다(turn_state). challenge_indicator: Cloudflare '사람인지 확인' 페이지(자동 통과하지 않음 — 창에서 직접 확인하도록 대기 후 중단).",
   "chat_url": "https://chatgpt.com/",
   "temp_chat_url": "https://chatgpt.com/?temporary-chat=true",
   "temp_chat_url_marker": "temporary-chat=true",
@@ -8,6 +8,11 @@
     "button:has-text('로그인')",
     "button:has-text('Log in')",
     "a[href*='auth/login']"
+  ],
+  "challenge_indicator": [
+    "input[name='cf-turnstile-response']",
+    "#challenge-error-text",
+    "iframe[src*='challenges.cloudflare.com']"
   ],
   "temp_chat_active_indicator": [
     "[data-testid*='temporary-chat']",
@@ -25,6 +30,10 @@
     "#prompt-textarea",
     "div[contenteditable='true'].ProseMirror",
     "div[contenteditable='true'][role='textbox']",
+    "div[contenteditable='true'][aria-label*='ChatGPT']",
+    "div[contenteditable='true'][aria-label*='Ask']",
+    "[data-composer-input] [contenteditable='true']",
+    "[contenteditable='true'][data-virtualkeyboard]",
     "textarea[name='prompt-textarea']",
     "form textarea"
   ],
@@ -44,13 +53,24 @@
     "button[aria-label='Stop streaming']",
     "button[aria-label='Stop generating']",
     "#composer-submit-button[aria-label*='중지']",
-    "#composer-submit-button[aria-label*='Stop']"
+    "#composer-submit-button[aria-label*='Stop']",
+    "button[aria-label*='중지']",
+    "button[aria-label*='Stop']"
   ],
   "turn": [
+    "div[data-turn-key]",
     "article[data-testid^='conversation-turn']",
     "[data-testid^='conversation-turn']",
     "article",
     "div[data-message-id]"
+  ],
+  "assistant_turn_marker": [
+    "[data-response-body]",
+    "[data-conversation-role='assistant']",
+    "[data-dil-response]"
+  ],
+  "turn_state": [
+    "[data-talvt-turn-state]"
   ],
   "user_turn_marker": [
     "button[aria-label='메시지 편집']",
@@ -63,9 +83,11 @@
     "button[aria-label='Read aloud']",
     "button[aria-label='Copy']",
     "[data-testid='copy-turn-action-button']",
-    "[data-testid='voice-play-turn-action-button']"
+    "[data-testid='voice-play-turn-action-button']",
+    "button[aria-label='복사']"
   ],
   "assistant_body": [
+    "[data-response-body]",
     "[data-message-author-role='assistant'] .markdown",
     ".markdown",
     "[class*='markdown']",
@@ -73,6 +95,7 @@
     ".prose"
   ],
   "assistant_message": [
+    "[data-response-body]",
     "[data-message-author-role='assistant']",
     "article[data-testid^='conversation-turn'] .markdown",
     "article .markdown",

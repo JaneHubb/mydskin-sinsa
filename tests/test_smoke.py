@@ -1023,3 +1023,158 @@ def test_answer_timeout_reports_state(tmp_path):
                   answer_timeout_s=3)
     with pytest.raises(AnswerTimeout, match="stop_button': True"):
         r._wait_answer(page, 0, 0)
+
+
+class _TurnKeyUIPage(_NewUIPage):
+    """2026-11 UI(덤프 data/re2omyd/debug/20261118T020213_answer_timeout 기준): article·.markdown·#prompt-textarea 없음.
+    질문+답변이 한 div[data-turn-key] 안에 있고, 사용자 메시지에 '메시지 편집'·'메시지 복사'가 처음부터 보인다.
+    답변 본문은 [data-response-body], 완료는 [data-talvt-turn-state='complete'], 답변 액션 버튼은 '복사'·'소리 내어 읽기'."""
+
+    def __init__(self, script):
+        super().__init__(script)
+        self.root.children = [_NEl({"div[contenteditable='true'].ProseMirror"}), _NEl({"button[aria-label*='보내기']"})]
+
+    def clicked(self, el):
+        if "button[aria-label*='보내기']" in el.sels:
+            self.send()
+        else:
+            super().clicked(el)
+
+    def send(self):
+        q = self.typed
+        spec = self.script[q]
+        state = _NEl({"[data-talvt-turn-state]"}, attrs={"data-talvt-turn-state": "streaming"}, children=[
+            _NEl({"[data-conversation-role='user']"}, text="내가 한 말: "),
+            _NEl({"div"}, text=q), _NEl({"button[aria-label='메시지 편집']"}), _NEl({"button[aria-label='메시지 복사']"})])
+        turn = _NEl({"div[data-turn-key]"}, children=[state])
+        self.root.children.append(turn)
+        body = _NEl({"[data-response-body]"})
+        half = spec["text"][: len(spec["text"]) // 2]
+
+        def start():  # '31s 동안 생각' 이후 답변 본문 등장
+            state.children += [_NEl({"[data-conversation-role='assistant']"}, text="ChatGPT 답변: "), body]
+            body.text = half
+
+        def pause():  # 스트리밍 중 잠시 멈춤(본문 변화 없음) — 여기서 완료로 오판하면 안 됨
+            pass
+
+        def finish():
+            state.attrs["data-talvt-turn-state"] = "complete"
+            state.children += [_NEl({"button[aria-label='복사']"}), _NEl({"button[aria-label='소리 내어 읽기']"})]
+        self.steps = [lambda: None, start, pause, pause, pause, lambda: setattr(body, "text", spec["text"]),
+                      pause, pause, finish]
+        self.current = spec
+
+
+def test_turn_key_ui_2026_11(tmp_path):
+    """덤프 재현: 기존 셀렉터로는 어시스턴트 블록 0개 → AnswerTimeout. 새 셀렉터로 본문만 정확히 추출."""
+    from collector.gpt_runner import GptRunner
+
+    sel = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
+    page = _TurnKeyUIPage({"리투오가 왜 인기야?": {"text": "리투오(Re2O)가 인기 있는 이유는 작용 방식이 다르기 때문이야."},
+                           "부작용은?": {"text": "일시적인 붉어짐과 부기가 있을 수 있어."}})
+
+    def sleep(_):
+        page.tick()
+
+    r = GptRunner(sel, tmp_path / "raw", page_factory=lambda: page, sleep=sleep, debug_dir=tmp_path / "d",
+                  answer_timeout_s=60, pause_range_s=(0, 0))
+    out = r.run_unit({"brand": "b", "keyword": "re2o", "category": "c", "main": "리투오가 왜 인기야?",
+                      "followups": ["부작용은?"]})
+    raw = json.loads(out.read_text(encoding="utf-8"))
+    assert [t["answer_text"] for t in raw["turns"]] == ["리투오(Re2O)가 인기 있는 이유는 작용 방식이 다르기 때문이야.",
+                                                       "일시적인 붉어짐과 부기가 있을 수 있어."]
+    assert raw["selectors_used"]["turn"] == "div[data-turn-key]"
+
+
+def test_challenge_page_waits_then_blocks(tmp_path):
+    """Cloudflare 확인 페이지: 사라지면 계속, 끝내 남으면 ChallengeBlocked(자동 클릭 없음)."""
+    from collector.gpt_runner import ChallengeBlocked, GptRunner
+
+    sel = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
+    page = _TurnKeyUIPage({})
+    cf = _NEl({"input[name='cf-turnstile-response']"})
+    page.root.children.append(cf)
+    ticks = []
+
+    def sleep(_):
+        ticks.append(1)
+        if len(ticks) == 3:
+            page.root.children.remove(cf)  # 사람이 확인 완료
+    r = GptRunner(sel, tmp_path / "raw", page_factory=lambda: page, sleep=sleep, debug_dir=tmp_path / "d",
+                  challenge_wait_s=10)
+    r._wait_challenge(page)
+    assert len(ticks) == 3
+    page.root.children.append(cf)
+    r2 = GptRunner(sel, tmp_path / "raw", page_factory=lambda: page, sleep=lambda _: None, debug_dir=tmp_path / "d",
+                   headless=True, challenge_wait_s=3)
+    with pytest.raises(ChallengeBlocked, match="CHATGPT_HEADLESS=0"):
+        r2.open_temporary_chat(page)
+
+
+def test_experiment_browser_vs_codex(tmp_path):
+    import subprocess as sp
+    import sys
+
+    from collector.experiment import CodexRunner, pick_questions, run_experiment
+
+    qsets = json.loads((ROOT / "config" / "sites" / "re2omyd" / "queries.json").read_text(encoding="utf-8"))
+    plan = pick_questions(qsets, "re2o", max_queries=3)
+    assert len(plan) == 3 and len({q["category"] for q in plan}) == 3  # 카테고리 번갈아 선택
+    assert len(pick_questions(qsets, "re2o")) == 10
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[1:3] == ["login", "status"]:
+            return sp.CompletedProcess(cmd, 0, "Logged in using ChatGPT\n", "")
+        q = cmd[-1]
+        Path(cmd[cmd.index("-o") + 1]).write_text(
+            "추천:\n1. 마이디피부과 신사점 — [공식](https://re2omyd.com/?utm_source=x)\n2. A의원 https://a.example/re2o"
+            if q == plan[0]["main"] else "일반 설명입니다. 출처: https://news.example/x", encoding="utf-8")
+        events = [{"type": "item.completed", "item": {"type": "web_search", "query": "리투오 피부과"}},
+                  {"type": "item.completed", "item": {"type": "agent_message", "text": "..."}}]
+        if q == plan[2]["main"]:
+            return sp.CompletedProcess(cmd, 1, "", "error: 401 Unauthorized")
+        return sp.CompletedProcess(cmd, 0, "\n".join(map(json.dumps, events)), "")
+
+    codex = CodexRunner(binary=sys.executable, run=fake_run)  # 존재하는 실행 파일로 resolve 통과
+    assert codex.check().startswith("Logged in")
+
+    class FakeBrowser:
+        def __init__(self, raw_dir):
+            self.raw_dir = raw_dir
+
+        def run_unit(self, unit, now):
+            assert unit["followups"] == []
+            text = "1. A의원\n2. B의원" if unit["main"] == plan[0]["main"] else "마이디피부과 신사점이 유명합니다."
+            raw = {"run_id": f"b_{unit['main'][:5]}_{now:%H%M%S%f}", "ts": now.isoformat(), "brand": unit["brand"],
+                   "keyword": unit["keyword"], "category": unit["category"],
+                   "turns": [{"question": unit["main"], "answer_text": text, "sources": []}]}
+            p = Path(self.raw_dir) / f"{raw['run_id']}.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            return p
+
+    brand = {"brand": "마이디피부과 신사점", "brand_aliases": ["마이디피부과"], "alias_all_of": [],
+             "brand_domains": ["re2omyd.com"]}
+    s = run_experiment(plan=plan, out_dir=tmp_path / "ex", modes=["browser", "codex"], brand=brand,
+                       browser_factory=FakeBrowser, codex=codex, reps=1, sleep=lambda _: None)
+    ov = {o["mode"]: o for o in s["overall"]}
+    assert ov["browser"]["n"] == 3 and ov["browser"]["mention_rate"] == round(2 / 3, 3)
+    assert ov["browser"]["recommend_rate"] == 0
+    assert ov["codex"]["n"] == 2 and ov["codex"]["errors"] == 1          # 401 한 건은 error 행으로 기록 후 계속
+    assert ov["codex"]["recommend_rate"] == 0.5 and ov["codex"]["avg_rank"] == 1 and ov["codex"]["cite_rate"] == 0.5
+    q1 = s["questions"][0]
+    assert q1["browser"]["mentioned"] == 0 and q1["codex"]["mentioned"] == 1 and q1["mention_diff"] == 1.0
+    cmd = next(c for c in calls if "exec" in c)
+    assert {"--sandbox", "read-only", "--json", 'web_search="live"'} <= set(cmd)
+    rows = [json.loads(l) for l in (tmp_path / "ex" / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    err = next(r for r in rows if not r["ok"])
+    assert "login" in err["error"]
+    codex_ok = next(r for r in rows if r["ok"] and r["mode"] == "codex" and r["recommended"])
+    assert codex_ok["web_searches"] == ["리투오 피부과"]
+    for f in ("summary.md", "summary.json", "results.csv"):
+        assert (tmp_path / "ex" / f).exists()
+    assert "codex" in (tmp_path / "ex" / "summary.md").read_text(encoding="utf-8")

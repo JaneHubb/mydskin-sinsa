@@ -68,18 +68,54 @@ def _abs(p: str) -> str:
     return str(p if Path(p).is_absolute() else ROOT / p)
 
 
-def _runner(data: Path) -> GptRunner:
+def _runner(data: Path, raw_dir: Path | None = None) -> GptRunner:
     selectors = json.loads((ROOT / "config" / "selectors.json").read_text(encoding="utf-8"))
-    return GptRunner(selectors, data / "raw",
+    return GptRunner(selectors, raw_dir or data / "raw",
                      user_data_dir=_abs(os.getenv("CHATGPT_USER_DATA_DIR") or "data/chrome_profile"),
                      storage_state=_abs(os.getenv("CHATGPT_STORAGE_STATE") or "data/chatgpt_state.json"),
                      headless=os.getenv("CHATGPT_HEADLESS", "0") == "1", debug_dir=data / "debug")
 
 
+def _experiment(a, T: Targets) -> None:
+    from collector.experiment import MODES, CodexRunner, pick_questions, run_experiment
+
+    modes = [m.strip() for m in a.modes.split(",") if m.strip()]
+    if bad := [m for m in modes if m not in MODES]:
+        sys.exit(f"--modes 는 {MODES} 중에서: {bad}")
+    plan, brand, data_of = [], None, {}
+    for kw in [k.strip() for k in a.keywords.split(",") if k.strip()]:
+        k = T.keyword(kw)
+        site = T.site(k["site"])
+        cfg, data = _dirs(site)
+        brand = brand or _brand(site)
+        qsets = json.loads((cfg / "queries.json").read_text(encoding="utf-8"))
+        qs = pick_questions(qsets, k["keyword"], a.max_queries)
+        for q in qs:
+            data_of[q["qid"]] = data
+        plan += qs
+    now = datetime.now(KST)
+    out = Path(a.out) if a.out else ROOT / "data" / "experiment" / f"{now:%Y%m%dT%H%M}"
+    codex = None
+    if "codex" in modes:
+        codex = CodexRunner(a.codex_bin, a.codex_model)
+        print(f"codex: {codex.check()}")
+    n = len(plan) * a.reps * len(modes)
+    print(f"질문 {len(plan)}개 × 반복 {a.reps} × 방식 {modes} = {n}건 → {out}")
+    first_data = next(iter(data_of.values()))  # 브라우저 프로필·디버그 덤프 위치(사이트 무관, 같은 로그인)
+    summary = run_experiment(plan=plan, out_dir=out, modes=modes, brand=brand, codex=codex, reps=a.reps,
+                             browser_factory=lambda raw_dir: _runner(first_data, raw_dir))
+    for o in summary["overall"]:
+        rate = lambda x: "-" if x is None else f"{x * 100:.0f}%"  # noqa: E731
+        print(f"[{o['keyword']}·{o['mode']}] n={o['n']} 실패={o['errors']} 언급 {rate(o['mention_rate'])} "
+              f"추천 {rate(o['recommend_rate'])} 인용 {rate(o['cite_rate'])} 평균순위 {o['avg_rank'] or '-'}")
+    print(f"출처 도메인 겹침(Jaccard): {summary['domain_overlap']['jaccard']} · 실패 {summary['n_errors']}건")
+    print(f"리포트: {out / 'summary.md'}")
+
+
 def main() -> None:
     _load_env()
     ap = argparse.ArgumentParser(description="마이디피부과 신사점 GEO 자동화")
-    ap.add_argument("command", choices=["onboard", "discover", "collect", "weekly", "daily", "dashboard"])
+    ap.add_argument("command", choices=["onboard", "discover", "collect", "weekly", "daily", "dashboard", "experiment"])
     ap.add_argument("--target", help="사이트 id(config/targets.json sites). onboard·weekly 기본 re2omyd")
     ap.add_argument("--keyword", help="discover·collect 대상 키워드. collect 생략 시 KST 짝수/홀수 시각으로 자동 선택")
     ap.add_argument("--dry-run", action="store_true", help="weekly: 커밋/푸시/업로드 없이 reports/dry_run/ 에 패치만 생성")
@@ -88,8 +124,20 @@ def main() -> None:
     ap.add_argument("--force", action="store_true", help="onboard: config 3종을 LLM으로 재생성(fact_id가 바뀜)")
     ap.add_argument("--preflight", action="store_true", help="collect: 질문 없이 로그인·임시채팅·셀렉터만 점검")
     ap.add_argument("--sample", action="store_true", help="dashboard: 수집 데이터가 없으면 '샘플' 표시와 함께 예시 데이터로 렌더링")
+    ex = ap.add_argument_group("experiment(브라우저 vs codex 비교)")
+    ex.add_argument("--keywords", default="re2o,스킨보톡스", help="experiment: 쉼표 구분 키워드")
+    ex.add_argument("--modes", default="browser,codex", help="experiment: browser,codex 중 선택(쉼표)")
+    ex.add_argument("--max-queries", type=int, help="experiment: 키워드당 메인 질문 수 상한(카테고리 번갈아 선택)")
+    ex.add_argument("--reps", type=int, default=1, help="experiment: 질문당 반복 횟수(모드별)")
+    ex.add_argument("--codex-bin", default=os.getenv("CODEX_BIN", "codex"), help="experiment: codex 실행 파일")
+    ex.add_argument("--codex-model", default=os.getenv("CODEX_MODEL") or None, help="experiment: codex -m 모델(생략=기본)")
+    ex.add_argument("--out", help="experiment: 결과 폴더(기본 data/experiment/<시각>)")
     a = ap.parse_args()
     T = _targets()
+
+    if a.command == "experiment":  # 하루짜리 비교 실험. 운영 geo.db 에는 쓰지 않는다.
+        _experiment(a, T)
+        return
 
     if a.command == "discover":  # 키워드별 → 해당 사이트 config_dir/queries.json. 소스 레포 불필요.
         kws = [T.keyword(a.keyword)] if a.keyword else [k for k in T.keywords if not a.target or k["site"] == a.target]

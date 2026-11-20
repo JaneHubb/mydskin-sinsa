@@ -39,6 +39,10 @@ class AnswerTimeout(CollectorError):
     pass
 
 
+class ChallengeBlocked(CollectorError):
+    """Cloudflare '사람인지 확인' 페이지에서 멈춤. 자동으로 통과시키지 않는다(사람이 직접 확인)."""
+
+
 class SelectorError(CollectorError):
     def __init__(self, key: str, tried: list[str], url: str = "", debug: str = ""):
         self.key, self.tried, self.url, self.debug = key, tried, url, debug
@@ -70,7 +74,8 @@ class GptRunner:
     def __init__(self, selectors: dict, raw_dir: str | Path, user_data_dir: str | Path = "data/chrome_profile",
                  page_factory=None, sleep=time.sleep, headless: bool = False, storage_state: str | None = None,
                  debug_dir: str | Path | None = None, answer_timeout_s: float = 240, find_timeout_s: float = 15,
-                 poll_s: float = 1.0, pause_range_s: tuple[float, float] = (4, 9), require_temporary_chat: bool = True):
+                 poll_s: float = 1.0, pause_range_s: tuple[float, float] = (4, 9), require_temporary_chat: bool = True,
+                 challenge_wait_s: float | None = None):
         self.s = {k: ([v] if isinstance(v, str) else v) for k, v in selectors.items() if not k.startswith("_")}
         self.raw_dir, self.user_data_dir = Path(raw_dir), Path(user_data_dir)
         self.debug_dir = Path(debug_dir) if debug_dir else self.raw_dir.parent / "debug"
@@ -78,6 +83,8 @@ class GptRunner:
         self.sleep, self.headless, self.storage_state = sleep, headless, storage_state
         self.answer_timeout_s, self.find_timeout_s, self.poll_s = answer_timeout_s, find_timeout_s, poll_s
         self.pause_range_s, self.require_temporary_chat = pause_range_s, require_temporary_chat
+        # 확인 페이지 대기: 창이 보이면(headless=0) 사람이 체크할 시간을 주고, headless면 자동 해제만 잠깐 기다린다.
+        self.challenge_wait_s = challenge_wait_s if challenge_wait_s is not None else (20 if headless else 180)
         self.used: dict[str, str] = {}  # 키 → 실제로 매칭된 셀렉터(Raw JSON에 기록)
         self.channel: str | None = None  # 실제 사용한 브라우저 채널(chrome / chromium)
         self._pw = self._ctx = None
@@ -185,6 +192,7 @@ class GptRunner:
         except Exception as e:  # noqa: BLE001  네트워크 차단·DNS·Cloudflare 등
             raise CollectorError(f"ChatGPT 접속 실패({self.s['temp_chat_url'][0]}): {str(e).splitlines()[0][:200]}") from e
         self.sleep(self.poll_s)
+        self._wait_challenge(page)
         if self._present(page, "logged_out_indicator"):
             raise LoginRequired("ChatGPT 로그인이 필요합니다. scripts/chatgpt_login.py 로 다시 로그인한 뒤 "
                                 "프로필(또는 storage_state)을 서버로 복사하세요. 덤프: " + self._dump(page, "logged_out"))
@@ -201,6 +209,24 @@ class GptRunner:
         self.find(page, "prompt_input")
         return {"temporary_chat": temp, "url": getattr(page, "url", "")}
 
+    def _wait_challenge(self, page) -> None:
+        """Cloudflare 확인 페이지면 사라질 때까지 기다린다(우회·자동 클릭 없음). 끝내 남아 있으면 ChallengeBlocked."""
+        if not self._has(page, "challenge_indicator"):
+            return
+        log.warning("Cloudflare '사람인지 확인' 페이지 감지 → 최대 %.0f초 대기%s", self.challenge_wait_s,
+                    "" if self.headless else " (브라우저 창에서 직접 확인을 완료하세요)")
+        waited = 0.0
+        while waited < self.challenge_wait_s:
+            self.sleep(self.poll_s)
+            waited += self.poll_s
+            if not self._has(page, "challenge_indicator"):
+                log.info("확인 페이지 통과(%.0f초)", waited)
+                return
+        hint = ("CHATGPT_HEADLESS=0 으로 창을 띄워 직접 확인하거나, scripts/chatgpt_login.py 로 다시 로그인하세요"
+                if self.headless else "창에서 확인을 완료하지 못했습니다. 잠시 후 다시 실행하세요")
+        raise ChallengeBlocked(f"ChatGPT 앞단 Cloudflare 확인 페이지에서 멈췄습니다({self.challenge_wait_s:.0f}초). {hint}. "
+                               f"덤프: {self._dump(page, 'challenge')}")
+
     def _temp_active(self, page) -> bool:
         return self.s["temp_chat_url_marker"][0] in (getattr(page, "url", "") or "") or self._present(page, "temp_chat_active_indicator")
 
@@ -213,6 +239,10 @@ class GptRunner:
             role = None
         if role in ("user", "assistant"):
             return role
+        # 2026-11 UI: 한 턴 컨테이너(div[data-turn-key])에 질문과 답변이 같이 들어 있어 '메시지 편집'도 함께 있다.
+        # 답변 본문 표식이 있으면 (사용자 표식보다 먼저) 어시스턴트 턴으로 본다.
+        if self._has(el, "assistant_turn_marker"):
+            return "assistant"
         if self._has(el, "user_turn_marker"):          # '메시지 편집' 버튼이 있으면 사용자 턴
             return "user"
         if self._has(el, "answer_done_indicator") or self._has(el, "assistant_body"):
@@ -233,7 +263,7 @@ class GptRunner:
                 continue  # 이 후보로는 역할 구분 불가 → 다음 후보
             self._mark("turn", sel)
             assistants = [t for t, r in roles if r == "assistant"]
-            return assistants, sum(self._has(t, "answer_done_indicator") for t in assistants), True
+            return assistants, sum(self._done(t) for t in assistants), True
         for sel in self.s.get("assistant_message", []):
             try:
                 items = page.locator(sel).all()
@@ -244,6 +274,24 @@ class GptRunner:
                 self._mark("assistant_message", sel)
                 return blocks, None, False
         return [], None, False
+
+    def _turn_state(self, turn) -> bool | None:
+        """턴 상태 속성(data-talvt-turn-state)이 있으면 완료 여부(True/False), 없으면 None(구 UI)."""
+        for sel in self.s.get("turn_state", []):
+            try:
+                loc = turn.locator(sel)
+                if loc.count():
+                    attr = sel.strip("[]").split("=")[0]
+                    return any((x.get_attribute(attr) or "") == "complete" for x in loc.all())
+            except Exception:  # noqa: BLE001
+                continue
+        return None
+
+    def _done(self, turn) -> bool:
+        """턴 완료 여부. 턴 상태 속성이 있으면 그것만 믿는다 — 새 UI는 질문·답변이 한 컨테이너라 사용자 메시지의
+        '메시지 복사' 버튼이 답변 생성 중에도 보이기 때문. 없으면 완료 액션 버튼으로 판정."""
+        st = self._turn_state(turn)
+        return st if st is not None else self._has(turn, "answer_done_indicator")
 
     def _body(self, block):
         """어시스턴트 블록 안의 본문(마크다운). 못 찾으면 블록 자체."""
@@ -261,7 +309,8 @@ class GptRunner:
         """완료 판정(먼저 만족하는 것):
         a) 중지 버튼 없음 + 완료 액션 버튼(메시지 복사·소리 내어 읽기) 붙은 어시스턴트 턴 수 증가 + 본문 1회 안정
         b) 중지 버튼 없음 + 본문 3회 연속 안정(완료 버튼을 못 찾는 UI 대비)
-        c) 완료 버튼 증가 + 본문 5회 안정(중지 버튼 셀렉터 오탐 대비)"""
+        c) 완료 버튼 증가 + 본문 5회 안정(중지 버튼 셀렉터 오탐 대비)
+        단, 턴 상태 속성(data-talvt-turn-state, 2026-11 UI)이 있으면 그 값이 'complete' + 본문 1회 안정일 때만 완료."""
         stable, last, waited, state = 0, None, 0.0, {}
         while waited < self.answer_timeout_s:
             blocks, done, _ = self.assistant_blocks(page)
@@ -273,8 +322,14 @@ class GptRunner:
                 stable = stable + 1 if text and text == last else 0
                 last = text
                 finished = done is not None and done > done_before
-                if text and ((not stop and finished and stable >= 1) or (not stop and stable >= 3)
-                             or (finished and stable >= 5)):
+                turn_state = self._turn_state(blocks[-1])
+                state["turn_state"] = turn_state
+                if turn_state is not None:
+                    # 새 UI: 상태 속성이 정답. 검색·생각 중 본문이 멈춰 있어도 'complete' 전에는 끝내지 않는다.
+                    if text and turn_state and stable >= 1:
+                        return blocks[-1]
+                elif text and ((not stop and finished and stable >= 1) or (not stop and stable >= 3)
+                               or (finished and stable >= 5)):
                     return blocks[-1]
             self.sleep(self.poll_s)
             waited += self.poll_s

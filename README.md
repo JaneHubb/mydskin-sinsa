@@ -73,6 +73,7 @@ pytest tests/test_smoke.py
 | `python run.py collect --preflight` | 설치 직후 | X | 질문 없이 로그인·임시채팅·셀렉터 점검 |
 | `python run.py weekly --target re2omyd --dry-run` | 수 03:00 | O | 진단 → 플랜 → diff → 독립 검수 → `reports/dry_run/`에 패치만 생성(배포 없음) |
 | `python run.py weekly --target re2omyd` | 1주 | O | 위와 같고 검수 통과분을 실제 커밋·푸시·배포 |
+| `python run.py experiment --max-queries 2` | 실험 시 | X | 같은 메인 질문을 브라우저(임시채팅)와 `codex exec`(라이브 웹검색, 읽기 전용)로 각각 질의해 언급·추천·인용률과 출처 도메인 겹침을 비교. `--keywords re2o,스킨보톡스 --modes browser,codex --reps N`. 결과는 `data/experiment/<시각>/summary.md`(운영 `geo.db`에는 쓰지 않음). codex는 `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` 후 `codex login` 필요 |
 | `python run.py dashboard [--sample]` | 수시 | X | 두 사이트 수집 데이터를 합쳐 `reports/dashboard/index.html` 로컬 빌드(`--sample`: 수집 데이터가 없으면 샘플 표시) |
 
 논문 실험에서 단점 누락까지 반려하려면 `weekly --strict-omission-check`를 쓴다(실운영 기본은 허용).
