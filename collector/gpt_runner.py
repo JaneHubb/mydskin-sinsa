@@ -58,7 +58,7 @@ def clean_url(url: str) -> str:
     return urlunsplit((u.scheme, u.netloc, u.path, urlencode(q), u.fragment))
 
 
-def pick_unit(query_sets: list[dict], now: datetime, slot_hours: int = 2) -> dict:
+def pick_unit(query_sets: list[dict], now: datetime, slot_hours: int = 1) -> dict:
     """슬롯 번호로 결정적 로테이션: 키워드 → (한 바퀴 돌 때마다) 카테고리 → 질문."""
     sets = [q for q in query_sets if q.get("categories")]
     slot = int(now.timestamp() // (slot_hours * 3600))

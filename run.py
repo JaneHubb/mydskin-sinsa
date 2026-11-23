@@ -163,18 +163,18 @@ def main() -> None:
             print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개{searches} → {cfg / 'queries.json'}")
         return
 
-    if a.command == "collect":  # 매시. LLM 미사용. 짝수 시각=even 키워드, 홀수 시각=odd 키워드.
+    if a.command == "collect":  # 매시. LLM 미사용. --keyword 생략 시 등록된 모든 키워드 순차 수집.
         now = datetime.now(KST)
-        k = T.keyword(a.keyword) if a.keyword else T.keyword_for_hour(now)
-        site = T.site(k["site"])
-        cfg, data = _dirs(site)
-        runner = _runner(data)
+        kws = [T.keyword(a.keyword)] if a.keyword else list(T.keywords)
         if a.preflight:
-            print(json.dumps(preflight(runner), ensure_ascii=False, indent=2))
+            print(json.dumps(preflight(_runner(_dirs(T.site(kws[0]["site"]))[1])), ensure_ascii=False, indent=2))
             return
-        rows = collect_once(config_dir=cfg, data_dir=data, runner=runner, now=now, keyword=k["keyword"], brand=_brand(site))
-        print(f"[{now:%H}시 {k['keyword']} → {k['site']}] 수집 {len(rows)}턴: {rows[0]['category']} "
-              f"(인용 {sum(r['cited'] for r in rows)}, 추천 {sum(r['recommended'] for r in rows)}, 언급 {sum(r['mentioned'] for r in rows)})")
+        for k in kws:
+            site = T.site(k["site"])
+            cfg, data = _dirs(site)
+            rows = collect_once(config_dir=cfg, data_dir=data, runner=_runner(data), now=now, keyword=k["keyword"], brand=_brand(site))
+            print(f"[{now:%H}시 {k['keyword']} → {k['site']}] 수집 {len(rows)}턴: {rows[0]['category']} "
+                  f"(인용 {sum(r['cited'] for r in rows)}, 추천 {sum(r['recommended'] for r in rows)}, 언급 {sum(r['mentioned'] for r in rows)})")
         return
 
     if a.command in ("daily", "dashboard"):  # LLM 미사용. 브랜드 1장. Drive·대시보드 레포는 설정돼 있을 때만.
