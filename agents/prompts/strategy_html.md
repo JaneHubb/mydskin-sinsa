@@ -13,6 +13,7 @@
 - `diff`에는 일반 unified hunk 또는 `@@ inline @@` 부분 치환 hunk를 쓴다(긴 압축 HTML·JSON-LD는 반드시 `@@ inline @@`).
 - 우선 기법(**GEO 기법 기반 수정**): 질문형 헤딩(`h2`/`h3`) + 직접 답변 문단, 이미지 속 텍스트를 HTML 텍스트/alt로 전환, 시맨틱 태그(`main`/`section`/`h1~h3`/`address`/`time`), JSON-LD(`MedicalClinic`, `FAQPage`, `MedicalProcedure`), `llms.txt`·`sitemap.xml`·내부 링크 구조 보강.
 - 같은 사실이 본문 표, 안내 문구, JSON-LD에 여러 번 나오면 모두 같은 값으로 맞춘다. JSON-LD는 수정 후에도 올바른 JSON이어야 한다.
+- 수정한 HTML 페이지에는 항상 `최종 업데이트: {current_kst_time}`(기존 최종 업데이트 표기가 있으면 갱신, 없으면 하단/관련 섹션에 추가)를 함께 표기한다.
 - 새로 쓰는 모든 사실 문장은 `allowed_fact_ids` 팩트 값과 일치해야 하고, 사용한 팩트 ID를 `cited_fact_ids`에 적는다. `conflict: true` 팩트는 쓰지 않는다.
 - `edit_rules.banned_patterns` 및 `edit_rules.site_policies`(예: **시술 비용·가격 숫자 공개 금지, 원장과 직접 상담 후 비용 책정**)를 절대 어기지 않는다.
 - 기존 스크립트, 폼, 상담게시판·DB·인증 코드, 링크 구조는 건드리지 않는다. 태그를 열면 반드시 닫는다.

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from .base import BaseAgent
 from .schemas import Patch, PatchSet, Plan, Violation
+
+_KST = timezone(timedelta(hours=9))
 
 
 class StrategyAgent(BaseAgent):
@@ -24,6 +28,7 @@ class StrategyAgent(BaseAgent):
                 "files": sub_files,
                 "brand_facts": brand_facts.get("facts", []),
                 "edit_rules": edit_rules,
+                "current_kst_time": datetime.now(_KST).strftime("%Y-%m-%d %H:%M KST"),
             }
             if violations:
                 sub_names = set(sub_files)
