@@ -128,6 +128,7 @@ class GeoPipeline:
         profile, facts, rules = self._cfg("site_profile.json"), self._cfg("brand_facts.json"), self._cfg("edit_rules.json")
         summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
         window = self.window_provider() if self.window_provider else None
+        print("[1/5] 진단·경쟁사 비교 중...", flush=True)
         comp_pages = fetch_competitor_pages(competitors, exclude_domains=profile.get("brand_domains")) if summary else []
         queries_by_seg: dict[str, list[str]] = {}
         if summary and (self.config_dir / "queries.json").exists():
@@ -144,9 +145,11 @@ class GeoPipeline:
             return {"status": "no_data", "data_window": window}
         if not diagnosis.weaknesses:
             return {"status": "no_weakness", "diagnosis": diagnosis.model_dump()}
+        print(f"[2/5] 오케스트레이터 플래닝 중... (약점 {len(diagnosis.weaknesses)}건)", flush=True)
         plan = self.orchestrator.plan(diagnosis, profile, facts, audit_findings)
         if not plan.priority_targets:
             return {"status": "no_plan", "diagnosis": diagnosis.model_dump()}
+        print(f"[3/5] 외부 근거 수집 중... (대상 {len(plan.priority_targets)}개)", flush=True)
         evidences = self.evidence_agent.run(plan, weaknesses, profile["brand"], cited_pages=comp_pages or None)
         effective_facts = {**facts, "facts": facts.get("facts", []) + evidences}
         if evidences:
@@ -155,9 +158,11 @@ class GeoPipeline:
                 if t.strategy_type == "content":
                     t.allowed_fact_ids = list(dict.fromkeys(t.allowed_fact_ids + ev_ids))
         files = {t.file: self.repo.read(t.file) or "" for t in plan.priority_targets}
+        print(f"[4/5] 전략 패치 생성·게이트키퍼 검수 중... ({', '.join(t.file for t in plan.priority_targets)})", flush=True)
         rev = run_revision_loop(plan=plan, files=files, brand_facts=effective_facts, edit_rules=rules, site_profile=profile,
                                 strategy=self.strategy, orchestrator=self.orchestrator,
                                 max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check)
+        print(f"[5/5] 검수 완료: {rev.decision} (반려 {rev.rejections}회)", flush=True)
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
                   "diagnosis": diagnosis.model_dump(), "plan": plan.model_dump(),
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
