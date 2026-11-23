@@ -88,6 +88,44 @@ def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
             for key, items in groups.items()]
 
 
+def _merge_manual_queries(config_dir: Path, sets: list[QuerySet]) -> list[QuerySet]:
+    """manual_queries.json(키워드 -> 카테고리 -> 질문 목록)을 자동 생성 질문에 합친다."""
+    mpath = config_dir / "manual_queries.json"
+    if not mpath.exists():
+        return sets
+    raw = json.loads(mpath.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return sets
+    by_kw = {str(k).casefold(): v for k, v in raw.items() if isinstance(v, dict)}
+    merged: list[QuerySet] = []
+    for qs in sets:
+        cat_map = by_kw.get(qs.keyword.casefold())
+        if not cat_map:
+            merged.append(qs)
+            continue
+        data = qs.model_dump()
+        cats = {c["name"]: c for c in data.get("categories", [])}
+        for cat_name, items in cat_map.items():
+            if not isinstance(items, list) or not items:
+                continue
+            target = cats.get(cat_name)
+            if target is None:
+                target = {"name": cat_name, "queries": []}
+                data.setdefault("categories", []).append(target)
+                cats[cat_name] = target
+            seen = {q["main"].strip() for q in target["queries"]}
+            for it in items:
+                q_obj = {"main": it.strip(), "followups": []} if isinstance(it, str) else (
+                    {"main": str(it.get("main", "")).strip(), "followups": list(it.get("followups") or [])}
+                    if isinstance(it, dict) else None
+                )
+                if q_obj and q_obj["main"] and q_obj["main"] not in seen:
+                    target["queries"].append(q_obj)
+                    seen.add(q_obj["main"])
+        merged.append(QuerySet.model_validate(data))
+    return merged
+
+
 class GeoPipeline:
     def __init__(self, *, llm, config_dir: str | Path, repo, publisher,
                  summary_provider: Callable[[], tuple[list[dict], list[dict]]] | None = None,
@@ -116,6 +154,7 @@ class GeoPipeline:
             brand, keywords = brand or profile["brand"], keywords or profile["keywords"]
         ctx = site_summary if isinstance(site_summary, dict) else {kw: site_summary for kw in keywords}
         sets = [self.query_agent.run(brand, kw, ctx.get(kw)) for kw in keywords]
+        sets = _merge_manual_queries(self.config_dir, sets)
         path = self.config_dir / "queries.json"
         old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
         done = {s.keyword.casefold() for s in sets}

@@ -80,6 +80,7 @@ tail -n 40 logs/collect.log
 ## 5. 기타 참고
 
 - 설정 파일: [`config/targets.json`](config/targets.json) · `.env.example` (카페24 SFTP 포트 `3822`)
+- 수동 질문 추가: [`re2omyd/manual_queries.json`](config/sites/re2omyd/manual_queries.json) · [`sinsa/manual_queries.json`](config/sites/sinsa/manual_queries.json) — 카테고리 아래에 질문 문자열만 적어 두면 다음 질문 탐색(`discover`) 때 덮어쓰지 않고 자동 병합됩니다.
 - `sinsa` 온보딩 (최초 1회): `python run.py onboard --target sinsa --no-deploy`
 - 오프라인 단위 테스트: `pytest tests/test_smoke.py`
 - 서버 이관 안내: [`DEPLOY_SERVER.md`](DEPLOY_SERVER.md)
