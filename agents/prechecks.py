@@ -226,8 +226,9 @@ def check_contents(originals: dict[str, str], new_contents: dict[str, str], prof
                 out.append(Violation(file=file, claim=_snippet(m.string, m)[:200], reason=f"금지어({rule['id']}): '{m.group(0)}'"))
         n_old = len(old.splitlines())
         ratio = rules.get("max_changed_ratio", 0.3)
-        if n_old >= 20 and (len(added) + len(removed)) / n_old > ratio:
-            out.append(Violation(file=file, claim=file, reason=f"변경 범위 과다(전체 재작성 금지, 한도 {ratio:.0%})"))
+        # 기존 줄을 대량 삭제/덮어쓰는 것만 엄격히 막고, 짧은 페이지에 새 FAQ/섹션을 추가하는 것은 40줄까지 허용한다.
+        if n_old >= 20 and (len(removed) > max(15, int(n_old * ratio)) or len(added) > max(40, int(n_old * max(ratio, 0.6)))):
+            out.append(Violation(file=file, claim=file, reason=f"변경 범위 과다(기존 삭제 {len(removed)}줄 / 추가 {len(added)}줄)"))
         if file.lower().endswith((".html", ".htm")):
             if html_error_count(new) > html_error_count(old):
                 out.append(Violation(file=file, claim=file, reason="HTML 깨짐: 닫히지 않았거나 짝이 맞지 않는 태그"))
