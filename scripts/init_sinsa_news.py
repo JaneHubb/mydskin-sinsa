@@ -14,7 +14,7 @@ from run import _load_env  # noqa: E402
 
 
 def main() -> None:
-    _load_env(ROOT)
+    _load_env(ROOT / ".env")
     import paramiko
 
     host = os.environ["CAFE24_HOST"]
