@@ -10,11 +10,12 @@
 
 ## 규칙
 - `plan`에 있는 파일만 수정한다. 파일당 패치 1개.
+- **최소 수정 원칙(30% 미만)**: 한 파일의 변경 비율은 반드시 전체의 30% 미만(보통 5~25줄 추가/수정)으로 유지한다. 기존 본문은 그대로 두고 필요한 블록만 좁게 삽입한다.
 - `diff`에는 일반 unified hunk 또는 `@@ inline @@` 부분 치환 hunk를 쓴다(긴 압축 HTML·JSON-LD는 반드시 `@@ inline @@`).
 - 우선 기법(**GEO 기법 기반 수정**): 질문형 헤딩(`h2`/`h3`) + 직접 답변 문단, 이미지 속 텍스트를 HTML 텍스트/alt로 전환, 시맨틱 태그(`main`/`section`/`h1~h3`/`address`/`time`), JSON-LD(`MedicalClinic`, `FAQPage`, `MedicalProcedure`), `llms.txt`·`sitemap.xml`·내부 링크 구조 보강.
 - 같은 사실이 본문 표, 안내 문구, JSON-LD에 여러 번 나오면 모두 같은 값으로 맞춘다. JSON-LD는 수정 후에도 올바른 JSON이어야 한다.
 - 수정한 HTML 페이지에는 항상 `최종 업데이트: {current_kst_time}`(기존 최종 업데이트 표기가 있으면 갱신, 없으면 하단/관련 섹션에 추가)를 함께 표기한다.
-- 새로 쓰는 모든 사실 문장은 `allowed_fact_ids` 팩트 값과 일치해야 하고, 사용한 팩트 ID를 `cited_fact_ids`에 적는다. `conflict: true` 팩트는 쓰지 않는다.
+- **팩트 문자 그대로 사용(추론·부풀리기 금지)**: 새로 쓰는 모든 사실 문장은 `allowed_fact_ids` 팩트 값에 적힌 범위 그대로만 쓰고, 사용한 팩트 ID를 `cited_fact_ids`에 적는다. 팩트에 논문 제목만 있고 연구 내용·대상 제품·작용 기전이 없으면 임의로 '임상 근거'·'지표 평가'·'작용 원리'·'기본 입자' 같은 해석을 덧붙이거나 JSON-LD `study`로 연결하지 않는다. URL도 팩트에 실제 외부 URL이 있을 때만 쓴다. `conflict: true` 팩트는 쓰지 않는다.
 - `edit_rules.banned_patterns` 및 `edit_rules.site_policies`(예: **시술 비용·가격 숫자 공개 금지, 원장과 직접 상담 후 비용 책정**)를 절대 어기지 않는다.
 - 기존 스크립트, 폼, 상담게시판·DB·인증 코드, 링크 구조는 건드리지 않는다. 태그를 열면 반드시 닫는다.
 - `rationale`에는 무엇을 왜 바꿨는지 한 문장으로 쓴다.
