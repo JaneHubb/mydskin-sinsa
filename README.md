@@ -17,7 +17,7 @@ AI(ChatGPT)가 피부과 관련 질문에 답할 때 **마이디피부과 신사
 | **③** | **자동 측정** (매시) | ChatGPT 브라우저로 질문·수집해 `geo.db` 적재 (모델 0회) | [`collector/gpt_runner.py`](collector/gpt_runner.py)<br>[`collector/storage.py`](collector/storage.py) | - |
 | **④** | **주간 진단** (주 1회) | 최근 7일 인용·추천·경쟁사 페이지 비교로 약점 도출 | [`agents/diagnosis.py`](agents/diagnosis.py) | [`diagnosis.md`](agents/prompts/diagnosis.md) |
 | **⬆** | **오케스트레이터 ① 플래닝** | 약점을 보고 수정 파일·허용 팩트·담당(`html` vs `content`) 지정 | [`agents/orchestrator.py`](agents/orchestrator.py) | [`orchestrator_planning.md`](agents/prompts/orchestrator_planning.md) |
-| **➕** | *(content 배정 시)* **외부 근거 수집** | 논문·의료기사·인용 출처·공식 채널 4곳(블로그·유튜브·Threads·인스타) 검색 | [`agents/evidence.py`](agents/evidence.py) | [`evidence_research.md`](agents/prompts/evidence_research.md) |
+| **➕** | *(플래닝이 `content` 배정 시만)* **외부 근거 수집** | 논문·의료기사·인용 출처·공식 채널 4곳(블로그·유튜브·Threads·인스타) 검색 (`html`만 있으면 생략) | [`agents/evidence.py`](agents/evidence.py) | [`evidence_research.md`](agents/prompts/evidence_research.md) |
 | **⑤** | **주간 수정 (수정 전략)** | HTML 가독성(`html`) 또는 소식창·의료 콘텐츠(`content`) 패치 생성 | [`agents/strategy.py`](agents/strategy.py) | [`strategy_html.md`](agents/prompts/strategy_html.md)<br>[`strategy_content.md`](agents/prompts/strategy_content.md) |
 | **⬆** | **오케스트레이터 ② 검수** | 자기가 짠 계획 모른 채 원본/diff만 보고 과장·허위·비용공개 검사 (`FAIL` 시 최대 2회 반려) | [`agents/orchestrator.py`](agents/orchestrator.py)<br>[`agents/prechecks.py`](agents/prechecks.py) | [`orchestrator_gatekeeper.md`](agents/prompts/orchestrator_gatekeeper.md) |
 | **⑥** | **홈페이지 수정 반영** (`PASS` 후) | `re2omyd.com`(GitHub 푸시) · `sinsa`(카페24 SFTP `3822` + HTTP 200 확인) | [`deploy/publisher.py`](deploy/publisher.py)<br>[`deploy/git_repo.py`](deploy/git_repo.py) | - |
