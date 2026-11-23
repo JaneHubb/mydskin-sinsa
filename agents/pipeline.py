@@ -147,7 +147,7 @@ class GeoPipeline:
         plan = self.orchestrator.plan(diagnosis, profile, facts, audit_findings)
         if not plan.priority_targets:
             return {"status": "no_plan", "diagnosis": diagnosis.model_dump()}
-        evidences = self.evidence_agent.run(plan, weaknesses, profile["brand"])
+        evidences = self.evidence_agent.run(plan, weaknesses, profile["brand"], cited_pages=comp_pages or None)
         effective_facts = {**facts, "facts": facts.get("facts", []) + evidences}
         if evidences:
             ev_ids = [e["fact_id"] for e in evidences]

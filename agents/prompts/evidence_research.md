@@ -8,7 +8,7 @@
    - YouTube · 리투오빠: `https://www.youtube.com/@Re2OBBA`
    - Threads: `https://www.threads.com/@wilbedoc`
    - Instagram: `https://www.instagram.com/wilbedoc/`
-2. **신뢰성 있는 학술 논문·의료 전문 기사**: PubMed, 피부과 학회 발표, 전문 의료 매체(데일리팜 등).
+2. **신뢰성 있는 학술 논문·의료 전문 기사·인용된 정보성 웹사이트**: PubMed, 피부과 학회 발표, 전문 의료 매체(데일리팜 등) 및 AI 답변에서 이미 인용된 공신력 있는 정보성 출처(`cited_pages`, 단 경쟁 병원 광고성 문구 제외).
 
 ## 규칙
 - `priority_targets`의 `goal`과 `weaknesses`(부족한 의료·시술 질문 주제)를 해결하는 데 꼭 필요한 사실만 최대 6건(`E001`~`E006`) 찾는다.

@@ -18,16 +18,25 @@ class EvidenceResearchAgent(BaseAgent):
     prompt_file = "evidence_research.md"
     schema = EvidenceSet
 
-    def run(self, plan: Plan, weaknesses: list[Weakness], brand: str) -> list[dict]:
+    def run(
+        self,
+        plan: Plan,
+        weaknesses: list[Weakness],
+        brand: str,
+        cited_pages: list[dict] | None = None,
+    ) -> list[dict]:
         content_targets = [t.model_dump() for t in plan.priority_targets if t.strategy_type == "content"]
         if not content_targets:
             return []
-        res: EvidenceSet = self._call({
+        payload: dict = {
             "brand": brand,
             "official_channels": OFFICIAL_CHANNELS,
             "priority_targets": content_targets,
             "weaknesses": [w.model_dump() for w in weaknesses],
-        })
+        }
+        if cited_pages:
+            payload["cited_pages"] = cited_pages
+        res: EvidenceSet = self._call(payload)
         out = []
         for idx, ev in enumerate(res.evidences, 1):
             d = ev.model_dump()
