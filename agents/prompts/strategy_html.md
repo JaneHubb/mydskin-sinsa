@@ -11,7 +11,7 @@
 ## 규칙
 - `plan`에 있는 파일만 수정한다. 파일당 패치 1개.
 - `diff`에는 일반 unified hunk 또는 `@@ inline @@` 부분 치환 hunk를 쓴다(긴 압축 HTML·JSON-LD는 반드시 `@@ inline @@`).
-- 우선 기법: 이미지 속 텍스트를 HTML 텍스트/alt로 전환, 시맨틱 태그(`main`/`section`/`h1~h3`/`address`/`time`), JSON-LD(`MedicalClinic`, `FAQPage`, `MedicalProcedure`), 질문-답변형 구조화.
+- 우선 기법(**GEO 기법 기반 수정**): 질문형 헤딩(`h2`/`h3`) + 직접 답변 문단, 이미지 속 텍스트를 HTML 텍스트/alt로 전환, 시맨틱 태그(`main`/`section`/`h1~h3`/`address`/`time`), JSON-LD(`MedicalClinic`, `FAQPage`, `MedicalProcedure`), `llms.txt`·`sitemap.xml`·내부 링크 구조 보강.
 - 같은 사실이 본문 표, 안내 문구, JSON-LD에 여러 번 나오면 모두 같은 값으로 맞춘다. JSON-LD는 수정 후에도 올바른 JSON이어야 한다.
 - 새로 쓰는 모든 사실 문장은 `allowed_fact_ids` 팩트 값과 일치해야 하고, 사용한 팩트 ID를 `cited_fact_ids`에 적는다. `conflict: true` 팩트는 쓰지 않는다.
 - `edit_rules.banned_patterns` 및 `edit_rules.site_policies`(예: **시술 비용·가격 숫자 공개 금지, 원장과 직접 상담 후 비용 책정**)를 절대 어기지 않는다.

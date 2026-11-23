@@ -129,7 +129,15 @@ class GeoPipeline:
         summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
         window = self.window_provider() if self.window_provider else None
         comp_pages = fetch_competitor_pages(competitors, exclude_domains=profile.get("brand_domains")) if summary else []
-        weaknesses = self.diagnosis_agent.run(summary, competitors, competitor_pages=comp_pages).weaknesses if summary else []
+        queries_by_seg: dict[str, list[str]] = {}
+        if summary and (self.config_dir / "queries.json").exists():
+            for qs in self._cfg("queries.json"):
+                kw = qs.get("keyword", "")
+                for cat in qs.get("categories", []):
+                    queries_by_seg[f"{kw} / {cat.get('name', '')}"] = [q["main"] for q in cat.get("queries", [])]
+        weaknesses = self.diagnosis_agent.run(
+            summary, competitors, competitor_pages=comp_pages, queries_by_segment=queries_by_seg or None
+        ).weaknesses if summary else []
         weaknesses += fact_weaknesses(audit_findings or [], profile["brand"])  # 사실 불일치는 항상 최우선 입력
         diagnosis = Diagnosis(weaknesses=weaknesses)
         if not summary and not weaknesses:

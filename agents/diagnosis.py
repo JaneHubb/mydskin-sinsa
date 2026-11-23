@@ -60,8 +60,11 @@ class DiagnosisAgent(BaseAgent):
         summary: list[dict],
         competitor_patterns: list[dict],
         competitor_pages: list[dict] | None = None,
+        queries_by_segment: dict[str, list[str]] | None = None,
     ) -> Diagnosis:
         payload: dict = {"summary": summary, "competitor_patterns": competitor_patterns}
+        if queries_by_segment:
+            payload["queries_by_segment"] = queries_by_segment
         if competitor_pages:
             payload["competitor_pages"] = competitor_pages
         d: Diagnosis = self._call(payload)
