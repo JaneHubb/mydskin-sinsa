@@ -78,10 +78,8 @@ def _find(lines: list[str], block: list[str], start: int) -> int:
 
 
 def _apply_inline(text: str, ops: list[tuple[str, str]]) -> str:
-    if any(tag == " " for tag, _ in ops):
-        raise PatchError("inline hunk에는 문맥(' ') 줄을 쓸 수 없습니다. 바꿀 조각을 '-'에, 새 조각을 '+'에 넣으세요")
-    old = "\n".join(t for tag, t in ops if tag == "-")
-    new = "\n".join(t for tag, t in ops if tag == "+")
+    old = "\n".join(t for tag, t in ops if tag in (" ", "-"))
+    new = "\n".join(t for tag, t in ops if tag in (" ", "+"))
     if not old:
         raise PatchError("inline hunk의 원문 조각('-')이 비어 있습니다")
     n = text.count(old)
