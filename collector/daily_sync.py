@@ -52,29 +52,34 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
     facts = _read_json(config_dir / "brand_facts.json", {}).get("facts", [])
     traces = sorted((data_dir / "traces").glob("cycle_*.json"))
     cycles = []
-    for tr in reversed(traces[-30:]):
+    # 실제 반영(published)된 것만 주차(YYYY-Www)별 최신 1건씩 남긴다
+    by_week: dict[str, dict] = {}
+    for tr in traces:
         t = _read_json(tr, {})
+        if t.get("status") != "published":
+            continue
         last = (t.get("attempts") or [{}])[-1]
         dt = datetime.strptime(tr.stem[6:], "%Y%m%d_%H%M%S")
+        wk = dt.strftime("%Y-W%W")
         targets = t.get("plan", {}).get("priority_targets", [])
-        weaknesses = [
-            f"[{w.get('keyword')}/{w.get('category')}] 인용 {w.get('citation_rate', 0)*100:.0f}%·추천 {w.get('recommendation_rate', 0)*100:.0f}%"
-            for w in t.get("diagnosis", {}).get("weaknesses", [])[:3]
-        ]
-        cycles.append({
+        patches = last.get("patches", {}).get("patches", [])
+        by_week[wk] = {
             "at": dt.strftime("%Y-%m-%d %H:%M"),
             "day": dt.strftime("%Y-%m-%d"),
+            "week": wk,
             "status": t.get("status"), "decision": t.get("decision"), "rejections": t.get("rejections", 0),
-            "files": sorted({p["file"] for p in last.get("patches", {}).get("patches", [])}),
+            "files": sorted({p["file"] for p in patches}),
+            "summary": (patches[0].get("rationale") or "") if patches else "",
             "violations": len(last.get("gate", {}).get("violations", [])),
             "targets": [x.get("goal", "") for x in targets],
-            "weaknesses": weaknesses,
-        })
+        }
+    cycles = sorted(by_week.values(), key=lambda c: c["at"], reverse=True)
     cycle = cycles[0] if cycles else None
     order = {"high": 0, "medium": 1, "low": 2}
     return {
         "findings": sorted(({k: f[k] for k in ("severity", "check", "file", "detail")} for f in findings
-                            if f["check"] != "fact_conflict"), key=lambda f: order.get(f["severity"], 3)),
+                            if f["check"] != "fact_conflict" and not (f.get("file") in ("robots.txt", "sitemap.xml") and "/sinsa/" in f.get("detail", ""))),
+                           key=lambda f: order.get(f["severity"], 3)),
         "facts": {"total": len(facts), "canonical": sum(bool(f.get("canonical")) for f in facts),
                   "needs_review": sum(bool(f.get("conflict")) for f in facts)},
         "cycle": cycle,
@@ -85,17 +90,20 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
 def merge_contexts(parts: list[tuple[str, dict]]) -> dict:
     """사이트별 점검 요약을 한 화면용으로 합친다(파일명 앞에 사이트 id)."""
     multi = len(parts) > 1
-    findings, facts, cycles = [], {"total": 0, "canonical": 0, "needs_review": 0}, []
+    findings, facts, cycles, latest_by_site = [], {"total": 0, "canonical": 0, "needs_review": 0}, [], []
     for site, c in parts:
         findings += [{**f, "file": f"{site}:{f['file']}" if multi else f["file"]} for f in c.get("findings", [])]
         for k in facts:
             facts[k] += c.get("facts", {}).get(k, 0)
-        for cy in c.get("cycles") or ([c["cycle"]] if c.get("cycle") else []):
+        site_cycles = c.get("cycles") or ([c["cycle"]] if c.get("cycle") else [])
+        for cy in site_cycles:
             cycles.append({**cy, "site": site, "files": [f"{site}:{x}" if multi else x for x in cy["files"]]})
+        if site_cycles:
+            latest_by_site.append({**site_cycles[0], "site": site, "files": [f"{site}:{x}" if multi else x for x in site_cycles[0]["files"]]})
     cycles.sort(key=lambda c: c["at"], reverse=True)
     order = {"high": 0, "medium": 1, "low": 2}
     return {"findings": sorted(findings, key=lambda f: order.get(f["severity"], 3)), "facts": facts,
-            "cycle": cycles[0] if cycles else None, "cycles": cycles[:30]}
+            "cycle": cycles[0] if cycles else None, "cycles": cycles[:30], "latest_by_site": latest_by_site}
 
 
 def run_daily(*, config_dir: str | Path | None = None, data_dir: str | Path | None = None,

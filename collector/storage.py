@@ -136,6 +136,13 @@ def dashboard_data(conn, since: str | None = None) -> dict:
     return dashboard_data_from_rows(_rows(conn, since))
 
 
+_CLINIC_RE = re.compile(r"(피부과|의원|클리닉|병원|센터|성형외과)")
+
+
+def _is_clinic_name(name: str) -> bool:
+    return bool(_CLINIC_RE.search(name or ""))
+
+
 def dashboard_data_from_rows(rows: list[dict]) -> dict:
     """대시보드 집계. 비율은 대화 세션(메인+후속 묶음) 단위. DB의 턴 단위 원시 데이터는 그대로 둔다."""
     ss = sessions(rows)
@@ -144,9 +151,13 @@ def dashboard_data_from_rows(rows: list[dict]) -> dict:
         "unit": "session",
         "overall": _rates(ss),
         "trend": [{"day": d, **_rates(x)} for d, x in sorted(_group(ss, lambda s: s["day"]).items())],
+        "sessions": [
+            {k: s[k] for k in ("day", "keyword", "category", "question", "cited", "recommended", "mentioned")}
+            for s in ss
+        ],
         "by_segment": sorted(({"keyword": kw, "category": cat, **_rates(x)} for (kw, cat), x in by_seg.items()),
                              key=lambda s: (s["keyword"], s["category"])),
-        "competitors": Counter(c for s in ss for c in s["competitors"]).most_common(10),
+        "competitors": Counter(c for s in ss for c in s["competitors"] if _is_clinic_name(c)).most_common(10),
         "recent": [{k: s[k] for k in ("ts", "keyword", "category", "question", "turns", "cited", "recommended", "rank", "mentioned")}
                    for s in ss[-30:][::-1]],
     }

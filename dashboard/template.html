@@ -14,7 +14,9 @@
 body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
 main{max-width:1080px;margin:0 auto;padding:24px 16px 48px}
 h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 12px;font-weight:600}
-.sub{color:var(--ink2);font-size:13px;margin:4px 0 20px}
+.sub{color:var(--ink2);font-size:13px;margin:4px 0 12px}
+.glossary{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px 16px;background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:12px 16px;margin-bottom:12px;font-size:12.5px;color:var(--ink2)}
+.glossary b{color:var(--ink)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:12px}
 .card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:16px}
 .tile .label{color:var(--ink2);font-size:13px;display:flex;align-items:center;gap:6px}
@@ -23,6 +25,9 @@ h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 12px;font-weight:600}
 .grid2{display:grid;grid-template-columns:3fr 2fr;gap:12px;margin-bottom:12px}
 .grid2>*,.card{min-width:0}
 @media (max-width:760px){.grid2{grid-template-columns:1fr}}
+.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.filters select{background:var(--page);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:5px 8px;font-size:12.5px;max-width:260px}
+.filters .cnt{font-size:12.5px;color:var(--ink2);margin-left:auto}
 .chart{position:relative;height:280px}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
@@ -32,7 +37,7 @@ details{margin-top:10px;color:var(--ink2);font-size:13px}
 .empty{color:var(--muted);padding:24px 0;text-align:center}
 .banner{border:1px dashed var(--axis);border-radius:10px;padding:10px 14px;margin:0 0 12px;color:var(--ink2);font-size:13px}
 .sev{display:inline-flex;align-items:center;gap:6px}.sev i{width:8px;height:8px;border-radius:50%;display:inline-block}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px;margin:0}.kv dt{color:var(--ink2)}.kv dd{margin:0}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13.5px;margin:0}.kv dt{color:var(--ink2)}.kv dd{margin:0}
 td.wrap{white-space:normal;min-width:200px}
 </style>
 </head>
@@ -40,20 +45,35 @@ td.wrap{white-space:normal;min-width:200px}
 <main>
 <h1 id="title">GEO 대시보드</h1>
 <p class="sub" id="sub"></p>
-<p class="banner" id="sampleBanner" hidden>샘플 데이터입니다. 아직 실제 ChatGPT 수집 데이터가 없어 화면 확인용 예시 수치를 표시합니다. 아래 ‘수정 필요 항목’과 ‘주간 사이클’은 실제 온보딩·드라이런 결과입니다.</p>
+<div class="glossary">
+  <div><b>세션</b> ChatGPT 새 대화 1회 (메인 질문 1개 + 꼬리질문 2개)</div>
+  <div><b>인용률</b> 우리 사이트 URL이 출처 링크로 달린 대화 비율</div>
+  <div><b>추천률</b> AI가 답변에서 우리 병원을 직접 추천·권유한 비율</div>
+  <div><b>언급률</b> 추천은 아니어도 병원 이름이 1번 이상 나온 비율</div>
+</div>
+<p class="banner" id="sampleBanner" hidden>샘플 데이터입니다. 아직 실제 ChatGPT 수집 데이터가 없어 화면 확인용 예시 수치를 표시합니다.</p>
 <section class="tiles" id="tiles" aria-label="핵심 지표"></section>
 <section class="grid2">
-  <div class="card"><h2>일별 추이 (%)</h2><div class="chart"><canvas id="trend" role="img" aria-label="일별 인용률·추천률·언급률 추이"></canvas></div>
-    <details><summary>표로 보기</summary><div class="scroll"><table id="trendTable"></table></div></details></div>
-  <div class="card"><h2>함께 추천된 경쟁사 (세션 수)</h2><div class="chart"><canvas id="comp" role="img" aria-label="경쟁사 노출 횟수"></canvas></div></div>
+  <div class="card">
+    <h2>시간별 추이 (%) — 키워드 · 카테고리 · 질문별 필터</h2>
+    <div class="filters">
+      <select id="fKw" aria-label="키워드 선택"></select>
+      <select id="fCat" aria-label="카테고리 선택"></select>
+      <select id="fQ" aria-label="질문 선택"></select>
+      <span class="cnt" id="fCnt"></span>
+    </div>
+    <div class="chart"><canvas id="trend" role="img" aria-label="일별 인용률·추천률·언급률 추이"></canvas></div>
+    <details><summary>표로 보기</summary><div class="scroll"><table id="trendTable"></table></div></details>
+  </div>
+  <div class="card"><h2>함께 언급된 경쟁 병원 (등장한 대화 세션 수)</h2><div class="chart"><canvas id="comp" role="img" aria-label="경쟁 병원 노출 횟수"></canvas></div></div>
 </section>
+<section class="card" style="margin-bottom:12px"><h2>주간 사이트 반영 기록 (주차별 최신 1건)</h2><div class="scroll"><table id="history"></table></div></section>
 <section class="grid2">
-  <div class="card"><h2>수정 필요 항목 (온보딩 점검)</h2><div class="scroll"><table id="findings"></table></div></div>
-  <div class="card"><h2>최근 주간 사이클</h2><div id="cycle"></div><h2 style="margin-top:16px">브랜드 팩트</h2><dl class="kv" id="facts"></dl></div>
+  <div class="card"><h2>수정 필요 항목 (사이트 점검)</h2><div class="scroll"><table id="findings"></table></div></div>
+  <div class="card"><h2>사이트별 최근 반영 현황</h2><div id="cycle"></div><h2 style="margin-top:16px">브랜드 팩트</h2><dl class="kv" id="facts"></dl></div>
 </section>
-<section class="card" style="margin-bottom:12px"><h2>주간 진단 · 수정 · 검수 히스토리</h2><div class="scroll"><table id="history"></table></div></section>
-<section class="card" style="margin-bottom:12px"><h2>키워드 · 카테고리별</h2><div class="scroll"><table id="seg"></table></div></section>
-<section class="card"><h2>최근 대화 세션</h2><div class="scroll"><table id="recent"></table></div></section>
+<section class="card" style="margin-bottom:12px"><h2>키워드 · 카테고리별 누적 성적</h2><div class="scroll"><table id="seg"></table></div></section>
+<section class="card"><h2>최근 ChatGPT 질문별 수집 결과</h2><div class="scroll"><table id="recent"></table></div></section>
 </main>
 <script id="data" type="application/json">__DATA__</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
@@ -65,7 +85,7 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const METRICS = [['citation_rate', '인용률', '--s1'], ['recommendation_rate', '추천률', '--s2'], ['mention_rate', '언급률', '--s3']];
 
 document.getElementById('title').textContent = (D.brand ? D.brand + ' ' : '') + 'GEO 대시보드';
-document.getElementById('sub').textContent = `최근 ${D.days}일 · ChatGPT 대화 ${D.overall.n}세션(질문 턴 ${D.overall.turns})${D.sample ? ' · 샘플' : ''} · 비율 기준: 대화 세션(메인+후속 중 1번이라도) · 갱신 ${D.generated_at}`;
+document.getElementById('sub').textContent = `최근 ${D.days}일 · 총 ${D.overall.n}세션(질문 턴 ${D.overall.turns})${D.sample ? ' · 샘플' : ''} · 갱신 ${D.generated_at}`;
 document.getElementById('sampleBanner').hidden = !D.sample;
 const C = D.context || {};
 
@@ -74,22 +94,20 @@ for (const [k, label, color] of METRICS) {
   const t = el('div', null, 'card tile'), l = el('div', null, 'label'), sw = el('i');
   sw.style.background = css(color); l.append(sw, label); t.append(l, el('div', pct(D.overall[k]), 'value')); tiles.append(t);
 }
-{ const t = el('div', null, 'card tile'); t.append(el('div', '대화 세션', 'label'), el('div', String(D.overall.n), 'value')); tiles.append(t); }
+{ const t = el('div', null, 'card tile'); t.append(el('div', '총 대화 세션', 'label'), el('div', String(D.overall.n), 'value')); tiles.append(t); }
 
 function table(id, head, rows) {
-  const tb = document.getElementById(id);
+  const tb = document.getElementById(id); tb.textContent = '';
   if (!rows.length) { tb.replaceWith(el('div', '데이터가 없습니다', 'empty')); return; }
   const tr = el('tr'); head.forEach(([h, c]) => tr.append(el('th', h, c))); tb.append(tr);
   rows.forEach(r => { const row = el('tr'); r.forEach((v, i) => row.append(el('td', v, head[i][1]))); tb.append(row); });
 }
-table('trendTable', [['날짜'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['세션', 'num']],
-  D.trend.map(t => [t.day, pct(t.citation_rate), pct(t.recommendation_rate), pct(t.mention_rate), String(t.n)]));
-table('seg', [['키워드'], ['카테고리'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['세션', 'num']],
+table('seg', [['키워드'], ['카테고리'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['세션 수', 'num']],
   D.by_segment.map(s => [s.keyword, s.category, pct(s.citation_rate), pct(s.recommendation_rate), pct(s.mention_rate), String(s.n)]));
 const SEV = {high: ['높음', '--crit'], medium: ['보통', '--warn'], low: ['낮음', '--muted']};
 {
   const tb = document.getElementById('findings'), F = C.findings || [];
-  if (!F.length) tb.replaceWith(el('div', '점검 결과가 없습니다', 'empty'));
+  if (!F.length) tb.replaceWith(el('div', '점검 문제가 없습니다', 'empty'));
   else {
     const h = el('tr'); ['중요도', '파일', '내용'].forEach(t => h.append(el('th', t))); tb.append(h);
     F.forEach(f => { const r = el('tr'), sv = el('span', null, 'sev'), dot = el('i'), [lab, col] = SEV[f.severity] || [f.severity, '--muted'];
@@ -97,27 +115,29 @@ const SEV = {high: ['높음', '--crit'], medium: ['보통', '--warn'], low: ['�
       r.append(c, el('td', f.file), el('td', f.detail, 'wrap')); tb.append(r); });
   }
   const cy = document.getElementById('cycle');
-  if (!C.cycle) cy.append(el('div', '아직 실행된 주간 사이클이 없습니다', 'empty'));
+  const latest = C.latest_by_site || (C.cycle ? [C.cycle] : []);
+  if (!latest.length) cy.append(el('div', '아직 실제 반영된 주간 업데이트가 없습니다', 'empty'));
   else {
-    const dl = el('dl', null, 'kv'), st = {dry_run: '드라이런(배포 안 함)', published: '배포 완료', rejected: '검수 반려', publish_failed: '배포 실패'};
-    [['실행', C.cycle.at], ['결과', st[C.cycle.status] || C.cycle.status], ['검수', `${C.cycle.decision} · 반려 ${C.cycle.rejections}회 · 남은 위반 ${C.cycle.violations}건`],
-     ['수정 파일', C.cycle.files.join(', ') || '–']].forEach(([k, v]) => dl.append(el('dt', k), el('dd', String(v))));
-    cy.append(dl);
+    latest.forEach((item, idx) => {
+      const dl = el('dl', null, 'kv');
+      if (idx > 0) dl.style.marginTop = '10px';
+      [[item.site ? `${item.site} 반영` : '최근 반영', item.at], ['수정 파일', (item.files || []).join(', ') || '–'],
+       ['검수', `${item.decision} · 반려 ${item.rejections}회`]].forEach(([k, v]) => dl.append(el('dt', k), el('dd', String(v))));
+      cy.append(dl);
+    });
   }
   const fx = document.getElementById('facts'), ft = C.facts || {};
   [['검증 팩트', ft.total ?? '–'], ['정본 확정', ft.canonical ?? '–'], ['사람 확인 필요', ft.needs_review ?? '–']].forEach(([k, v]) => fx.append(el('dt', k), el('dd', String(v))));
-  const stMap = {dry_run: '드라이런', published: '반영 완료', rejected: '반려', publish_failed: '배포 실패'};
-  table('history', [['일시'], ['결과'], ['진단 약점'], ['수정 파일 · 목표'], ['검수']],
+  table('history', [['반영 일시'], ['사이트 · 파일'], ['무엇을 고쳤나'], ['검수']],
     (C.cycles || []).map(x => [
       x.at,
-      stMap[x.status] || x.status,
-      (x.weaknesses || []).join(' / ') || '–',
-      `${(x.files || []).join(', ') || '–'}${(x.targets || []).length ? ' — ' + x.targets[0] : ''}`,
+      (x.files || []).join(', ') || '–',
+      x.summary || (x.targets || [])[0] || '–',
       `${x.decision} (반려 ${x.rejections}회)`
     ]));
 }
 const yn = v => v ? '예' : '–';
-table('recent', [['시각'], ['키워드'], ['카테고리'], ['메인 질문', 'q'], ['턴', 'num'], ['인용'], ['추천'], ['최고 순위', 'num'], ['언급']],
+table('recent', [['수집 시각'], ['키워드'], ['카테고리'], ['메인 질문', 'q'], ['턴', 'num'], ['인용'], ['추천'], ['순위', 'num'], ['언급']],
   D.recent.map(r => [r.ts.slice(0, 16).replace('T', ' '), r.keyword, r.category, r.question, String(r.turns), yn(r.cited), yn(r.recommended), r.rank ? String(r.rank) : '–', yn(r.mentioned)]));
 
 if (window.Chart) {
@@ -125,11 +145,30 @@ if (window.Chart) {
   const grid = { color: css('--grid') }, border = { color: css('--axis') };
   const pubByDay = {};
   (C.cycles || []).filter(x => x.status === 'published').forEach(x => { (pubByDay[x.day] ||= []).push(x); });
+  const sessions = D.sessions || [];
+  const fKw = document.getElementById('fKw'), fCat = document.getElementById('fCat'), fQ = document.getElementById('fQ'), fCnt = document.getElementById('fCnt');
+  const fillSel = (sel, items, allLabel) => {
+    const prev = sel.value; sel.textContent = '';
+    sel.append(new Option(allLabel, ''));
+    items.forEach(v => sel.append(new Option(v.length > 36 ? v.slice(0, 36) + '…' : v, v)));
+    if (items.includes(prev)) sel.value = prev;
+  };
+  fillSel(fKw, [...new Set(sessions.map(s => s.keyword))].sort(), '키워드: 전체');
+  const refreshOpts = () => {
+    const s1 = fKw.value ? sessions.filter(s => s.keyword === fKw.value) : sessions;
+    fillSel(fCat, [...new Set(s1.map(s => s.category))].sort(), '카테고리: 전체');
+    const s2 = fCat.value ? s1.filter(s => s.category === fCat.value) : s1;
+    fillSel(fQ, [...new Set(s2.map(s => s.question))].sort(), '질문: 전체');
+  };
+  refreshOpts();
+
+  let trendChart = null;
+  let activeTrend = D.trend;
   const updateMarkers = {
     id: 'updateMarkers',
     afterDatasetsDraw(chart) {
       const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
-      D.trend.forEach((t, idx) => {
+      activeTrend.forEach((t, idx) => {
         if (!pubByDay[t.day]) return;
         const px = x.getPixelForValue(idx);
         ctx.save();
@@ -141,30 +180,52 @@ if (window.Chart) {
       });
     }
   };
-  new Chart(document.getElementById('trend'), {
-    type: 'line',
-    plugins: [updateMarkers],
-    data: { labels: D.trend.map(t => t.day.slice(5)), datasets: METRICS.map(([k, label, color]) => ({
-      label, data: D.trend.map(t => +(t[k] * 100).toFixed(1)), borderColor: css(color), backgroundColor: css(color),
-      borderWidth: 2, pointRadius: D.trend.length > 20 ? 0 : 4, pointHoverRadius: 6, pointBorderColor: css('--surface'), pointBorderWidth: 2, tension: 0 })) },
-    options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxHeight: 8 } },
-        tooltip: { callbacks: {
-          label: c => `${c.dataset.label}: ${c.parsed.y}%`,
-          afterBody: items => {
-            const d = D.trend[items[0]?.dataIndex]?.day;
-            const list = pubByDay[d] || [];
-            return list.map(x => `📌 반영: ${(x.files || []).join(', ')}${x.targets?.[0] ? ' — ' + x.targets[0].slice(0, 40) : ''}`);
-          }
-        } } },
-      scales: { y: { min: 0, max: 100, grid, border, ticks: { callback: v => v + '%' } }, x: { grid: { display: false }, border } } }
-  });
+  const renderTrend = () => {
+    const filtered = sessions.filter(s => (!fKw.value || s.keyword === fKw.value) && (!fCat.value || s.category === fCat.value) && (!fQ.value || s.question === fQ.value));
+    const byDay = {};
+    filtered.forEach(s => {
+      const b = (byDay[s.day] ||= { day: s.day, n: 0, cited: 0, rec: 0, men: 0 });
+      b.n++; if (s.cited) b.cited++; if (s.recommended) b.rec++; if (s.mentioned) b.men++;
+    });
+    activeTrend = sessions.length ? Object.values(byDay).sort((a, b) => a.day.localeCompare(b.day)).map(b => ({
+      day: b.day, n: b.n, citation_rate: b.cited / b.n, recommendation_rate: b.rec / b.n, mention_rate: b.men / b.n
+    })) : D.trend;
+    fCnt.textContent = `${filtered.length || D.overall.n}세션`;
+    const tb = document.getElementById('trendTable');
+    if (tb && tb.tagName === 'TABLE') {
+      table('trendTable', [['날짜'], ['인용률', 'num'], ['추천률', 'num'], ['언급률', 'num'], ['세션', 'num']],
+        activeTrend.map(t => [t.day, pct(t.citation_rate), pct(t.recommendation_rate), pct(t.mention_rate), String(t.n)]));
+    }
+    if (trendChart) trendChart.destroy();
+    trendChart = new Chart(document.getElementById('trend'), {
+      type: 'line',
+      plugins: [updateMarkers],
+      data: { labels: activeTrend.map(t => t.day.slice(5)), datasets: METRICS.map(([k, label, color]) => ({
+        label, data: activeTrend.map(t => +(t[k] * 100).toFixed(1)), borderColor: css(color), backgroundColor: css(color),
+        borderWidth: 2, pointRadius: activeTrend.length > 20 ? 0 : 4, pointHoverRadius: 6, pointBorderColor: css('--surface'), pointBorderWidth: 2, tension: 0 })) },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxHeight: 8 } },
+          tooltip: { callbacks: {
+            label: c => `${c.dataset.label}: ${c.parsed.y}%`,
+            afterBody: items => {
+              const d = activeTrend[items[0]?.dataIndex]?.day;
+              return (pubByDay[d] || []).map(x => `📌 반영: ${(x.files || []).join(', ')}`);
+            }
+          } } },
+        scales: { y: { min: 0, max: 100, grid, border, ticks: { callback: v => v + '%' } }, x: { grid: { display: false }, border } } }
+    });
+  };
+  fKw.onchange = () => { refreshOpts(); renderTrend(); };
+  fCat.onchange = () => { refreshOpts(); renderTrend(); };
+  fQ.onchange = renderTrend;
+  renderTrend();
+
   new Chart(document.getElementById('comp'), {
     type: 'bar',
-    data: { labels: D.competitors.map(c => c[0]), datasets: [{ label: '노출 횟수', data: D.competitors.map(c => c[1]),
+    data: { labels: D.competitors.map(c => c[0]), datasets: [{ label: '등장한 대화 세션 수', data: D.competitors.map(c => c[1]),
       backgroundColor: css('--s1'), borderRadius: 4, maxBarThickness: 18 }] },
     options: { indexAxis: 'y', maintainAspectRatio: false, plugins: { legend: { display: false } },
-      scales: { x: { beginAtZero: true, grid, border, ticks: { precision: 0 } }, y: { grid: { display: false }, border } } }
+      scales: { x: { beginAtZero: true, grid, border, ticks: { precision: 0 }, title: { display: true, text: '등장한 대화 세션 수 (회)' } }, y: { grid: { display: false }, border } } }
   });
 }
 </script>
