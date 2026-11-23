@@ -75,10 +75,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
   </div>
   <div class="card"><h2>함께 언급된 경쟁 병원 (등장한 대화 세션 수)</h2><div class="chart"><canvas id="comp" role="img" aria-label="경쟁 병원 노출 횟수"></canvas></div></div>
 </section>
-<section class="card" style="margin-bottom:12px">
-  <h2>키워드 · 카테고리별 누적 성적 비교 (%)</h2>
-  <div class="chart-tall"><canvas id="segChart" role="img" aria-label="키워드·카테고리별 인용률·추천률"></canvas></div>
-</section>
+<section id="segWrap" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;margin-bottom:12px"></section>
 <section class="card" style="margin-bottom:12px">
   <div class="filters" style="margin-bottom:8px">
     <h2 style="margin:0">주간 사이트 반영 기록 (주차별 최신 1건)</h2>
@@ -285,19 +282,28 @@ if (window.Chart) {
       scales: { x: { beginAtZero: true, grid, border, ticks: { precision: 0 }, title: { display: true, text: '등장한 대화 세션 수 (회)' } }, y: { grid: { display: false }, border } } }
   });
 
-  new Chart(document.getElementById('segChart'), {
-    type: 'bar',
-    data: {
-      labels: D.by_segment.map(s => `${s.keyword} · ${s.category}`),
-      datasets: METRICS.map(([k, label, color]) => ({
-        label, data: D.by_segment.map(s => +(s[k] * 100).toFixed(1)),
-        backgroundColor: css(color), borderRadius: 4, maxBarThickness: 22
-      }))
-    },
-    options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxHeight: 8 } },
-        tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y}% (${D.by_segment[c.dataIndex].n}세션)` } } },
-      scales: { y: { min: 0, max: 100, grid, border, ticks: { callback: v => v + '%' } }, x: { grid: { display: false }, border } } }
+  const segWrap = document.getElementById('segWrap');
+  const segKws = [...new Set(D.by_segment.map(s => s.keyword))];
+  segKws.forEach((kw, ki) => {
+    const segs = D.by_segment.filter(s => s.keyword === kw);
+    const card = el('div', null, 'card');
+    card.append(el('h2', `${kw} · 카테고리별 누적 성적 (%)`));
+    const box = el('div', null, 'chart'), cvs = el('canvas');
+    cvs.id = `segChart_${ki}`; box.append(cvs); card.append(box); segWrap.append(card);
+    new Chart(cvs, {
+      type: 'bar',
+      data: {
+        labels: segs.map(s => s.category),
+        datasets: METRICS.map(([k, label, color]) => ({
+          label, data: segs.map(s => +(s[k] * 100).toFixed(1)),
+          backgroundColor: css(color), borderRadius: 4, maxBarThickness: 26
+        }))
+      },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxHeight: 8 } },
+          tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y}% (${segs[c.dataIndex].n}세션)` } } },
+        scales: { y: { min: 0, max: 100, grid, border, ticks: { callback: v => v + '%' } }, x: { grid: { display: false }, border } } }
+    });
   });
 }
 </script>

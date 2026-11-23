@@ -138,16 +138,19 @@ def dashboard_data(conn, since: str | None = None) -> dict:
 
 
 _CLINIC_END = re.compile(r"^[가-힣A-Za-z0-9·&\s]{2,14}(피부과의원|피부과|의원|클리닉|성형외과)$")
-_RANK_PREFIX = re.compile(r"^\d+\s*순위\s*")
+_RANK_PREFIX = re.compile(r"^(\d+)\s*순위\s*")
 
 
-def _clean_clinic_name(name: str) -> str | None:
-    s = _RANK_PREFIX.sub("", (name or "").strip())
+def _clean_clinic_name(name: str) -> tuple[str, int | None] | None:
+    raw = (name or "").strip()
+    m = _RANK_PREFIX.match(raw)
+    rank = int(m.group(1)) if m else None
+    s = _RANK_PREFIX.sub("", raw)
     if not s or len(s) > 16 or s.count(" ") > 1 or re.match(r"^[A-Za-z]\s", s):
         return None
     if any(bad in s for bad in ("이유", "방법", "기준", "차이", "번호", "제품", "시술")):
         return None
-    return s if _CLINIC_END.match(s) else None
+    return (s, rank) if _CLINIC_END.match(s) else None
 
 
 def dashboard_data_from_rows(rows: list[dict]) -> dict:
@@ -159,11 +162,21 @@ def dashboard_data_from_rows(rows: list[dict]) -> dict:
     overall = _rates(ss)
     overall["avg_rank"] = round(sum(ranks) / len(ranks), 1) if ranks else None
     comp_counts: Counter = Counter()
+    comp_ranks: dict[str, list[int]] = {}
     for s in ss:
         for c in s["competitors"]:
-            cleaned = _clean_clinic_name(c)
-            if cleaned:
-                comp_counts[cleaned] += 1
+            parsed = _clean_clinic_name(c)
+            if parsed:
+                cname, crank = parsed
+                comp_counts[cname] += 1
+                if crank is not None:
+                    comp_ranks.setdefault(cname, []).append(crank)
+    competitors = []
+    for cname, cnt in comp_counts.most_common(10):
+        rs = comp_ranks.get(cname, [])
+        avg_r = round(sum(rs) / len(rs), 1) if rs else None
+        label = f"{cname} (평균 {avg_r}위)" if avg_r is not None else cname
+        competitors.append([label, cnt])
     return {
         "unit": "session",
         "overall": overall,
@@ -178,7 +191,7 @@ def dashboard_data_from_rows(rows: list[dict]) -> dict:
             ({"keyword": kw, "category": cat, "question": q, **_rates(x)} for (kw, cat, q), x in by_q.items()),
             key=lambda s: (s["keyword"], s["category"], s["question"]),
         ),
-        "competitors": comp_counts.most_common(10),
+        "competitors": competitors,
         "recent": [{k: s[k] for k in ("ts", "keyword", "category", "question", "turns", "cited", "recommended", "rank")}
                    for s in ss[-30:][::-1]],
     }
