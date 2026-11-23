@@ -137,28 +137,48 @@ def dashboard_data(conn, since: str | None = None) -> dict:
     return dashboard_data_from_rows(_rows(conn, since))
 
 
-_CLINIC_RE = re.compile(r"(피부과|의원|클리닉|병원|센터|성형외과)")
+_CLINIC_END = re.compile(r"^[가-힣A-Za-z0-9·&\s]{2,14}(피부과의원|피부과|의원|클리닉|성형외과)$")
+_RANK_PREFIX = re.compile(r"^\d+\s*순위\s*")
 
 
-def _is_clinic_name(name: str) -> bool:
-    return bool(_CLINIC_RE.search(name or ""))
+def _clean_clinic_name(name: str) -> str | None:
+    s = _RANK_PREFIX.sub("", (name or "").strip())
+    if not s or len(s) > 16 or s.count(" ") > 1 or re.match(r"^[A-Za-z]\s", s):
+        return None
+    if any(bad in s for bad in ("이유", "방법", "기준", "차이", "번호", "제품", "시술")):
+        return None
+    return s if _CLINIC_END.match(s) else None
 
 
 def dashboard_data_from_rows(rows: list[dict]) -> dict:
     """대시보드 집계. 비율은 대화 세션(메인+후속 묶음) 단위. DB의 턴 단위 원시 데이터는 그대로 둔다."""
     ss = sessions(rows)
     by_seg = _group(ss, lambda s: (s["keyword"], s["category"]))
+    by_q = _group(ss, lambda s: (s["keyword"], s["category"], s["question"]))
+    ranks = [s["rank"] for s in ss if s.get("rank")]
+    overall = _rates(ss)
+    overall["avg_rank"] = round(sum(ranks) / len(ranks), 1) if ranks else None
+    comp_counts: Counter = Counter()
+    for s in ss:
+        for c in s["competitors"]:
+            cleaned = _clean_clinic_name(c)
+            if cleaned:
+                comp_counts[cleaned] += 1
     return {
         "unit": "session",
-        "overall": _rates(ss),
+        "overall": overall,
         "trend": [{"day": d, **_rates(x)} for d, x in sorted(_group(ss, lambda s: s["day"]).items())],
         "sessions": [
-            {k: s[k] for k in ("day", "keyword", "category", "question", "cited", "recommended", "mentioned")}
+            {k: s[k] for k in ("day", "keyword", "category", "question", "cited", "recommended")}
             for s in ss
         ],
         "by_segment": sorted(({"keyword": kw, "category": cat, **_rates(x)} for (kw, cat), x in by_seg.items()),
                              key=lambda s: (s["keyword"], s["category"])),
-        "competitors": Counter(c for s in ss for c in s["competitors"] if _is_clinic_name(c)).most_common(10),
-        "recent": [{k: s[k] for k in ("ts", "keyword", "category", "question", "turns", "cited", "recommended", "rank", "mentioned")}
+        "by_question": sorted(
+            ({"keyword": kw, "category": cat, "question": q, **_rates(x)} for (kw, cat, q), x in by_q.items()),
+            key=lambda s: (s["keyword"], s["category"], s["question"]),
+        ),
+        "competitors": comp_counts.most_common(10),
+        "recent": [{k: s[k] for k in ("ts", "keyword", "category", "question", "turns", "cited", "recommended", "rank")}
                    for s in ss[-30:][::-1]],
     }

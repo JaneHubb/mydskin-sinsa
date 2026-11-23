@@ -63,6 +63,20 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
         wk = dt.strftime("%Y-W%W")
         targets = t.get("plan", {}).get("priority_targets", [])
         patches = last.get("patches", {}).get("patches", [])
+        stamp = tr.stem[6:]
+        parts = tr.parts
+        md_text = ""
+        if len(parts) >= 3 and parts[-2] == "traces" and parts[-4] == "data":
+            md_file = Path(*parts[:-4]) / "reports" / "weekly" / parts[-3] / f"{stamp}.md"
+            if md_file.exists():
+                md_text = md_file.read_text(encoding="utf-8")
+        if not md_text:
+            ws = "\n".join(
+                f"- {w.get('keyword')} · {w.get('category')}: 인용 {w.get('citation_rate',0)*100:.1f}%, 추천 {w.get('recommendation_rate',0)*100:.1f}% ({w.get('cause_type')})"
+                for w in t.get("diagnosis", {}).get("weaknesses", [])
+            )
+            ps = "\n".join(f"- {p.get('file')}: {p.get('rationale') or ''}" for p in patches)
+            md_text = f"# 주간 GEO 보고서 ({dt.strftime('%Y-%m-%d %H:%M')})\n\n## 1. 진단\n{ws}\n\n## 2. 수정 요약\n{ps}\n\n## 3. 검수\n- {t.get('decision')} (반려 {t.get('rejections', 0)}회)"
         by_week[wk] = {
             "at": dt.strftime("%Y-%m-%d %H:%M"),
             "day": dt.strftime("%Y-%m-%d"),
@@ -70,11 +84,13 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
             "status": t.get("status"), "decision": t.get("decision"), "rejections": t.get("rejections", 0),
             "files": sorted({p["file"] for p in patches}),
             "summary": (patches[0].get("rationale") or "") if patches else "",
+            "report_md": md_text,
             "violations": len(last.get("gate", {}).get("violations", [])),
             "targets": [x.get("goal", "") for x in targets],
         }
     cycles = sorted(by_week.values(), key=lambda c: c["at"], reverse=True)
     cycle = cycles[0] if cycles else None
+    queries = _read_json(config_dir / "queries.json", [])
     order = {"high": 0, "medium": 1, "low": 2}
     return {
         "findings": sorted(({k: f[k] for k in ("severity", "check", "file", "detail")} for f in findings
@@ -84,13 +100,14 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
                   "needs_review": sum(bool(f.get("conflict")) for f in facts)},
         "cycle": cycle,
         "cycles": cycles,
+        "queries": queries if isinstance(queries, list) else [],
     }
 
 
 def merge_contexts(parts: list[tuple[str, dict]]) -> dict:
     """사이트별 점검 요약을 한 화면용으로 합친다(파일명 앞에 사이트 id)."""
     multi = len(parts) > 1
-    findings, facts, cycles, latest_by_site = [], {"total": 0, "canonical": 0, "needs_review": 0}, [], []
+    findings, facts, cycles, latest_by_site, queries = [], {"total": 0, "canonical": 0, "needs_review": 0}, [], [], []
     for site, c in parts:
         findings += [{**f, "file": f"{site}:{f['file']}" if multi else f["file"]} for f in c.get("findings", [])]
         for k in facts:
@@ -100,10 +117,12 @@ def merge_contexts(parts: list[tuple[str, dict]]) -> dict:
             cycles.append({**cy, "site": site, "files": [f"{site}:{x}" if multi else x for x in cy["files"]]})
         if site_cycles:
             latest_by_site.append({**site_cycles[0], "site": site, "files": [f"{site}:{x}" if multi else x for x in site_cycles[0]["files"]]})
+        queries += c.get("queries", [])
     cycles.sort(key=lambda c: c["at"], reverse=True)
     order = {"high": 0, "medium": 1, "low": 2}
     return {"findings": sorted(findings, key=lambda f: order.get(f["severity"], 3)), "facts": facts,
-            "cycle": cycles[0] if cycles else None, "cycles": cycles[:30], "latest_by_site": latest_by_site}
+            "cycle": cycles[0] if cycles else None, "cycles": cycles[:30], "latest_by_site": latest_by_site,
+            "queries": queries}
 
 
 def run_daily(*, config_dir: str | Path | None = None, data_dir: str | Path | None = None,
