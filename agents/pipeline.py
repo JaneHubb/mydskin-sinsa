@@ -74,6 +74,54 @@ def trace_name(now: datetime | None = None) -> str:
     return (now or datetime.now(KST)).astimezone(KST).strftime("cycle_%Y%m%d_%H%M%S.json")
 
 
+def _write_weekly_report(trace_dir: Path, name: str, result: dict, brand: str) -> Path:
+    """주간 진단·플래닝·수정·검수 결과를 읽기 쉬운 마크다운 보고서로 아카이빙한다."""
+    # data/<site>/traces -> reports/weekly/<site>/<stamp>.md (아니면 trace_dir/<stamp>.md)
+    parts = trace_dir.parts
+    if len(parts) >= 3 and parts[-1] == "traces" and parts[-3] == "data":
+        out_dir = Path(*parts[:-3]) / "reports" / "weekly" / parts[-2]
+    else:
+        out_dir = trace_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = name.removeprefix("cycle_").removesuffix(".json")
+    st_map = {"published": "실제 반영 완료", "dry_run": "드라이런(미반영)", "rejected": "검수 반려", "publish_failed": "반영 실패"}
+    lines = [
+        f"# 주간 GEO 보고서 — {brand} ({stamp[:8]} {stamp[9:11]}:{stamp[11:13]})",
+        "",
+        f"- **상태**: {st_map.get(result.get('status'), result.get('status'))}",
+        f"- **분석 표본**: {result.get('data_samples', 0)}세션",
+        f"- **검수 결과**: {result.get('decision')} (반려 {result.get('rejections', 0)}회)",
+        "",
+        "## 1. 진단된 약점",
+    ]
+    for w in result.get("diagnosis", {}).get("weaknesses", []):
+        lines.append(
+            f"- **[{w.get('keyword')} / {w.get('category')}]** "
+            f"인용 {w.get('citation_rate', 0)*100:.1f}% · 추천 {w.get('recommendation_rate', 0)*100:.1f}% "
+            f"(`{w.get('cause_type')}`) — {w.get('competitor_gap_summary', '')}"
+        )
+    lines += ["", "## 2. 플래닝 & 수정 내용"]
+    for t in result.get("plan", {}).get("priority_targets", []):
+        lines.append(f"- `{t.get('file')}` (`{t.get('strategy_type')}`): {t.get('goal')}")
+    last = (result.get("attempts") or [{}])[-1]
+    patches = last.get("patches", {}).get("patches", [])
+    if patches:
+        lines += ["", "## 3. 생성된 패치"]
+        for p in patches:
+            lines.append(f"- `{p.get('file')}`: {p.get('rationale') or p.get('reason') or '패치 생성'}")
+    gate = last.get("gate", {})
+    violations = gate.get("violations", [])
+    lines += ["", "## 4. 검수 결과", f"- 판정: **{result.get('decision')}** (남은 위반 {len(violations)}건)"]
+    for v in violations:
+        lines.append(f"  - [{v.get('file', '')}] {v.get('detail', v)}")
+    if result.get("publish"):
+        pub = result["publish"]
+        lines += ["", "## 5. 배포", f"- 모드: `{pub.get('mode')}` · 성공: `{pub.get('ok')}` · 메시지: {pub.get('detail', '')}"]
+    md_path = out_dir / f"{stamp}.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return md_path
+
+
 def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
     """감사의 site_fact_mismatch를 진단 항목으로 바꾼다(LLM 미사용). 노출 지표가 아니라 사실 정합성 문제라
     비율은 측정값이 아님(표본 0)을 summary에 명시한다."""
@@ -214,4 +262,6 @@ class GeoPipeline:
             self.trace_dir.mkdir(parents=True, exist_ok=True)
             name = trace_name()
             (self.trace_dir / name).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            report_path = _write_weekly_report(self.trace_dir, name, result, profile["brand"])
+            result["report_path"] = str(report_path)
         return result

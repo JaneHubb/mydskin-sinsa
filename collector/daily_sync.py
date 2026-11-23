@@ -51,17 +51,26 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
     findings = _read_json(config_dir / "audit.json", {}).get("findings", [])
     facts = _read_json(config_dir / "brand_facts.json", {}).get("facts", [])
     traces = sorted((data_dir / "traces").glob("cycle_*.json"))
-    cycle = None
-    if traces:
-        t = _read_json(traces[-1], {})
+    cycles = []
+    for tr in reversed(traces[-30:]):
+        t = _read_json(tr, {})
         last = (t.get("attempts") or [{}])[-1]
-        cycle = {
-            "at": datetime.strptime(traces[-1].stem[6:], "%Y%m%d_%H%M%S").strftime("%Y-%m-%d %H:%M"),
-            "status": t.get("status"), "decision": t.get("decision"), "rejections": t.get("rejections"),
+        dt = datetime.strptime(tr.stem[6:], "%Y%m%d_%H%M%S")
+        targets = t.get("plan", {}).get("priority_targets", [])
+        weaknesses = [
+            f"[{w.get('keyword')}/{w.get('category')}] 인용 {w.get('citation_rate', 0)*100:.0f}%·추천 {w.get('recommendation_rate', 0)*100:.0f}%"
+            for w in t.get("diagnosis", {}).get("weaknesses", [])[:3]
+        ]
+        cycles.append({
+            "at": dt.strftime("%Y-%m-%d %H:%M"),
+            "day": dt.strftime("%Y-%m-%d"),
+            "status": t.get("status"), "decision": t.get("decision"), "rejections": t.get("rejections", 0),
             "files": sorted({p["file"] for p in last.get("patches", {}).get("patches", [])}),
             "violations": len(last.get("gate", {}).get("violations", [])),
-            "targets": [x["goal"] for x in t.get("plan", {}).get("priority_targets", [])],
-        }
+            "targets": [x.get("goal", "") for x in targets],
+            "weaknesses": weaknesses,
+        })
+    cycle = cycles[0] if cycles else None
     order = {"high": 0, "medium": 1, "low": 2}
     return {
         "findings": sorted(({k: f[k] for k in ("severity", "check", "file", "detail")} for f in findings
@@ -69,6 +78,7 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
         "facts": {"total": len(facts), "canonical": sum(bool(f.get("canonical")) for f in facts),
                   "needs_review": sum(bool(f.get("conflict")) for f in facts)},
         "cycle": cycle,
+        "cycles": cycles,
     }
 
 
@@ -80,11 +90,12 @@ def merge_contexts(parts: list[tuple[str, dict]]) -> dict:
         findings += [{**f, "file": f"{site}:{f['file']}" if multi else f["file"]} for f in c.get("findings", [])]
         for k in facts:
             facts[k] += c.get("facts", {}).get(k, 0)
-        if c.get("cycle"):
-            cycles.append({**c["cycle"], "files": [f"{site}:{x}" if multi else x for x in c["cycle"]["files"]]})
+        for cy in c.get("cycles") or ([c["cycle"]] if c.get("cycle") else []):
+            cycles.append({**cy, "site": site, "files": [f"{site}:{x}" if multi else x for x in cy["files"]]})
+    cycles.sort(key=lambda c: c["at"], reverse=True)
     order = {"high": 0, "medium": 1, "low": 2}
     return {"findings": sorted(findings, key=lambda f: order.get(f["severity"], 3)), "facts": facts,
-            "cycle": max(cycles, key=lambda c: c["at"]) if cycles else None}
+            "cycle": cycles[0] if cycles else None, "cycles": cycles[:30]}
 
 
 def run_daily(*, config_dir: str | Path | None = None, data_dir: str | Path | None = None,

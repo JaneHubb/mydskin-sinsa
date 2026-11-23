@@ -51,6 +51,7 @@ td.wrap{white-space:normal;min-width:200px}
   <div class="card"><h2>수정 필요 항목 (온보딩 점검)</h2><div class="scroll"><table id="findings"></table></div></div>
   <div class="card"><h2>최근 주간 사이클</h2><div id="cycle"></div><h2 style="margin-top:16px">브랜드 팩트</h2><dl class="kv" id="facts"></dl></div>
 </section>
+<section class="card" style="margin-bottom:12px"><h2>주간 진단 · 수정 · 검수 히스토리</h2><div class="scroll"><table id="history"></table></div></section>
 <section class="card" style="margin-bottom:12px"><h2>키워드 · 카테고리별</h2><div class="scroll"><table id="seg"></table></div></section>
 <section class="card"><h2>최근 대화 세션</h2><div class="scroll"><table id="recent"></table></div></section>
 </main>
@@ -105,6 +106,15 @@ const SEV = {high: ['높음', '--crit'], medium: ['보통', '--warn'], low: ['�
   }
   const fx = document.getElementById('facts'), ft = C.facts || {};
   [['검증 팩트', ft.total ?? '–'], ['정본 확정', ft.canonical ?? '–'], ['사람 확인 필요', ft.needs_review ?? '–']].forEach(([k, v]) => fx.append(el('dt', k), el('dd', String(v))));
+  const stMap = {dry_run: '드라이런', published: '반영 완료', rejected: '반려', publish_failed: '배포 실패'};
+  table('history', [['일시'], ['결과'], ['진단 약점'], ['수정 파일 · 목표'], ['검수']],
+    (C.cycles || []).map(x => [
+      x.at,
+      stMap[x.status] || x.status,
+      (x.weaknesses || []).join(' / ') || '–',
+      `${(x.files || []).join(', ') || '–'}${(x.targets || []).length ? ' — ' + x.targets[0] : ''}`,
+      `${x.decision} (반려 ${x.rejections}회)`
+    ]));
 }
 const yn = v => v ? '예' : '–';
 table('recent', [['시각'], ['키워드'], ['카테고리'], ['메인 질문', 'q'], ['턴', 'num'], ['인용'], ['추천'], ['최고 순위', 'num'], ['언급']],
@@ -113,14 +123,40 @@ table('recent', [['시각'], ['키워드'], ['카테고리'], ['메인 질문', 
 if (window.Chart) {
   Chart.defaults.color = css('--ink2'); Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   const grid = { color: css('--grid') }, border = { color: css('--axis') };
+  const pubByDay = {};
+  (C.cycles || []).filter(x => x.status === 'published').forEach(x => { (pubByDay[x.day] ||= []).push(x); });
+  const updateMarkers = {
+    id: 'updateMarkers',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
+      D.trend.forEach((t, idx) => {
+        if (!pubByDay[t.day]) return;
+        const px = x.getPixelForValue(idx);
+        ctx.save();
+        ctx.strokeStyle = css('--s2'); ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke();
+        ctx.fillStyle = css('--s2'); ctx.font = '600 10px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('반영', px, top + 10);
+        ctx.restore();
+      });
+    }
+  };
   new Chart(document.getElementById('trend'), {
     type: 'line',
+    plugins: [updateMarkers],
     data: { labels: D.trend.map(t => t.day.slice(5)), datasets: METRICS.map(([k, label, color]) => ({
       label, data: D.trend.map(t => +(t[k] * 100).toFixed(1)), borderColor: css(color), backgroundColor: css(color),
       borderWidth: 2, pointRadius: D.trend.length > 20 ? 0 : 4, pointHoverRadius: 6, pointBorderColor: css('--surface'), pointBorderWidth: 2, tension: 0 })) },
     options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
       plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxHeight: 8 } },
-        tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y}%` } } },
+        tooltip: { callbacks: {
+          label: c => `${c.dataset.label}: ${c.parsed.y}%`,
+          afterBody: items => {
+            const d = D.trend[items[0]?.dataIndex]?.day;
+            const list = pubByDay[d] || [];
+            return list.map(x => `📌 반영: ${(x.files || []).join(', ')}${x.targets?.[0] ? ' — ' + x.targets[0].slice(0, 40) : ''}`);
+          }
+        } } },
       scales: { y: { min: 0, max: 100, grid, border, ticks: { callback: v => v + '%' } }, x: { grid: { display: false }, border } } }
   });
   new Chart(document.getElementById('comp'), {
