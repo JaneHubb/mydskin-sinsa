@@ -37,42 +37,83 @@ REPLACEMENTS = [
 ]
 
 
-def main() -> None:
-    _load_env(ROOT / ".env")
-    host = os.environ["CAFE24_HOST"]
-    user = os.environ["CAFE24_USER"]
-    pw = os.environ["CAFE24_PASSWORD"]
-    port = int(os.getenv("CAFE24_PORT", "21"))
-    use_tls = os.getenv("CAFE24_FTP_TLS", "0") == "1"
+def _apply(orig: str) -> str:
+    txt = orig
+    for old, new in REPLACEMENTS:
+        txt = txt.replace(old, new)
+    return txt
 
+
+def _run_sftp(host: str, port: int, user: str, pw: str | None, key_file: str | None, backup_dir: Path) -> None:
+    import paramiko
+
+    ssh = paramiko.SSHClient()
+    ssh.load_system_host_keys()
+    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    ssh.connect(host, port=port, username=user, password=pw, key_filename=key_file or None, timeout=20)
+    try:
+        sftp = ssh.open_sftp()
+        root_items = sftp.listdir(".")
+        prefix = "www/sinsa" if "www" in root_items else "sinsa"
+        for fn in ("index.html", "skin-botox.html"):
+            remote = f"{prefix}/{fn}"
+            with sftp.open(remote, "rb") as fh:
+                orig = fh.read().decode("utf-8")
+            (backup_dir / fn).write_text(orig, encoding="utf-8")
+            updated = _apply(orig)
+            if updated == orig:
+                print(f"SKIP (already updated or pattern missing): {remote}")
+                continue
+            with sftp.open(remote, "wb") as fh:
+                fh.write(updated.encode("utf-8"))
+            print(f"UPLOADED (SFTP): {remote}")
+    finally:
+        ssh.close()
+
+
+def _run_ftp(host: str, port: int, user: str, pw: str, use_tls: bool, backup_dir: Path) -> None:
     ftp = ftplib.FTP_TLS() if use_tls else ftplib.FTP()
-    ftp.connect(host, port, timeout=30)
+    ftp.connect(host, port, timeout=20)
     ftp.login(user, pw)
     if use_tls:
         ftp.prot_p()
+    try:
+        root_items = ftp.nlst(".")
+        prefix = "www/sinsa" if "www" in root_items else "sinsa"
+        for fn in ("index.html", "skin-botox.html"):
+            remote = f"{prefix}/{fn}"
+            buf = io.BytesIO()
+            ftp.retrbinary(f"RETR {remote}", buf.write)
+            orig = buf.getvalue().decode("utf-8")
+            (backup_dir / fn).write_text(orig, encoding="utf-8")
+            updated = _apply(orig)
+            if updated == orig:
+                print(f"SKIP (already updated or pattern missing): {remote}")
+                continue
+            ftp.storbinary(f"STOR {remote}", io.BytesIO(updated.encode("utf-8")))
+            print(f"UPLOADED (FTP): {remote}")
+    finally:
+        ftp.quit()
+
+
+def main() -> None:
+    _load_env(ROOT / ".env")
+    proto = os.getenv("CAFE24_PROTOCOL", "sftp").lower()
+    host = os.environ["CAFE24_HOST"]
+    user = os.environ["CAFE24_USER"]
+    pw = os.getenv("CAFE24_PASSWORD")
+    port = int(os.getenv("CAFE24_PORT", "21" if proto == "ftp" else "22"))
+    key_file = os.getenv("CAFE24_KEY_FILE")
+    use_tls = os.getenv("CAFE24_FTP_TLS", "0") == "1"
 
     backup_dir = ROOT / "cafe24_backup" / "sinsa"
     backup_dir.mkdir(parents=True, exist_ok=True)
 
-    try:
-        for fn in ("index.html", "skin-botox.html"):
-            buf = io.BytesIO()
-            ftp.retrbinary(f"RETR www/sinsa/{fn}", buf.write)
-            orig = buf.getvalue().decode("utf-8")
-            (backup_dir / fn).write_text(orig, encoding="utf-8")
-
-            updated = orig
-            for old, new in REPLACEMENTS:
-                updated = updated.replace(old, new)
-
-            if updated == orig:
-                print(f"SKIP (already updated or pattern missing): {fn}")
-                continue
-
-            ftp.storbinary(f"STOR www/sinsa/{fn}", io.BytesIO(updated.encode("utf-8")))
-            print(f"UPLOADED: www/sinsa/{fn}")
-    finally:
-        ftp.quit()
+    print(f"Connecting via {proto.upper()} to {host}:{port} as {user}...")
+    if proto == "ftp":
+        _run_ftp(host, port, user, pw or "", use_tls, backup_dir)
+    else:
+        _run_sftp(host, port, user, pw, key_file, backup_dir)
 
     with urllib.request.urlopen("http://www.mydskin.co.kr/sinsa/index.html", timeout=15) as resp:
         live = resp.read().decode("utf-8", "replace")
