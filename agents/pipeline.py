@@ -75,8 +75,7 @@ def trace_name(now: datetime | None = None) -> str:
 
 
 def _write_weekly_report(trace_dir: Path, name: str, result: dict, brand: str) -> Path:
-    """주간 진단·플래닝·수정·검수 결과를 읽기 쉬운 마크다운 보고서로 아카이빙한다."""
-    # data/<site>/traces -> reports/weekly/<site>/<stamp>.md (아니면 trace_dir/<stamp>.md)
+    """주간 진단·플래닝·수정·검수 결과를 비전문가도 10초 만에 읽을 수 있는 보고서로 아카이빙한다."""
     parts = trace_dir.parts
     if len(parts) >= 3 and parts[-1] == "traces" and parts[-3] == "data":
         out_dir = Path(*parts[:-3]) / "reports" / "weekly" / parts[-2]
@@ -84,39 +83,51 @@ def _write_weekly_report(trace_dir: Path, name: str, result: dict, brand: str) -
         out_dir = trace_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = name.removeprefix("cycle_").removesuffix(".json")
-    st_map = {"published": "실제 반영 완료", "dry_run": "드라이런(미반영)", "rejected": "검수 반려", "publish_failed": "반영 실패"}
-    lines = [
-        f"# 주간 GEO 보고서 — {brand} ({stamp[:8]} {stamp[9:11]}:{stamp[11:13]})",
-        "",
-        f"- **상태**: {st_map.get(result.get('status'), result.get('status'))}",
-        f"- **분석 표본**: {result.get('data_samples', 0)}세션",
-        f"- **검수 결과**: {result.get('decision')} (반려 {result.get('rejections', 0)}회)",
-        "",
-        "## 1. 진단된 약점",
-    ]
-    for w in result.get("diagnosis", {}).get("weaknesses", []):
-        lines.append(
-            f"- **[{w.get('keyword')} / {w.get('category')}]** "
-            f"인용 {w.get('citation_rate', 0)*100:.1f}% · 추천 {w.get('recommendation_rate', 0)*100:.1f}% "
-            f"(`{w.get('cause_type')}`) — {w.get('competitor_gap_summary', '')}"
-        )
-    lines += ["", "## 2. 플래닝 & 수정 내용"]
-    for t in result.get("plan", {}).get("priority_targets", []):
-        lines.append(f"- `{t.get('file')}` (`{t.get('strategy_type')}`): {t.get('goal')}")
+    st_map = {"published": "실제 반영 완료", "dry_run": "미리보기(미반영)", "rejected": "검수 반려(미반영)", "publish_failed": "반영 실패"}
+    weaknesses = result.get("diagnosis", {}).get("weaknesses", [])
+    targets = result.get("plan", {}).get("priority_targets", [])
     last = (result.get("attempts") or [{}])[-1]
     patches = last.get("patches", {}).get("patches", [])
-    if patches:
-        lines += ["", "## 3. 생성된 패치"]
-        for p in patches:
-            lines.append(f"- `{p.get('file')}`: {p.get('rationale') or p.get('reason') or '패치 생성'}")
-    gate = last.get("gate", {})
-    violations = gate.get("violations", [])
-    lines += ["", "## 4. 검수 결과", f"- 판정: **{result.get('decision')}** (남은 위반 {len(violations)}건)"]
-    for v in violations:
-        lines.append(f"  - [{v.get('file', '')}] {v.get('detail', v)}")
+    violations = last.get("gate", {}).get("violations", [])
+
+    lines = [
+        f"# 주간 GEO 보고서 — {brand} ({stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]})",
+        "",
+        f"- **진행 결과**: {st_map.get(result.get('status'), result.get('status'))} (검수 {result.get('decision')}, 반려 {result.get('rejections', 0)}회)",
+        f"- **분석 표본**: 최근 ChatGPT 대화 {result.get('data_samples', 0)}세션",
+        "",
+        "## 1. 카테고리별 현재 성적표",
+        "",
+        "| 키워드 · 카테고리 | 인용률 | 추천률 | 진단 원인 |",
+        "| --- | ---: | ---: | --- |",
+    ]
+    cause_map = {"geo_index": "검색·인용 노출 부족", "content_gap": "추천 근거 내용 부족"}
+    for w in weaknesses:
+        lines.append(
+            f"| {w.get('keyword')} · {w.get('category')} | "
+            f"{w.get('citation_rate', 0)*100:.1f}% | {w.get('recommendation_rate', 0)*100:.1f}% | "
+            f"{cause_map.get(w.get('cause_type'), w.get('cause_type'))} |"
+        )
+
+    lines += ["", "## 2. 이번 주 수정 대상 & 변경 요약"]
+    if not targets:
+        lines.append("- 수정 대상 없음")
+    for t in targets:
+        mode = "구조·태그 보강" if t.get("strategy_type") == "html" else "의료 정보·소식 보강"
+        lines.append(f"- **페이지**: `{t.get('file')}` ({mode})")
+    for p in patches:
+        rat = (p.get("rationale") or p.get("reason") or "패치 생성").strip()
+        lines.append(f"- **변경 내용 (`{p.get('file')}`)**: {rat}")
+
+    if violations:
+        lines += ["", f"## 3. 검수에서 남은 확인 사항 ({len(violations)}건)"]
+        for v in violations:
+            lines.append(f"- `{v.get('file', '')}`: {v.get('reason') or v.get('detail', v)}")
+
     if result.get("publish"):
         pub = result["publish"]
-        lines += ["", "## 5. 배포", f"- 모드: `{pub.get('mode')}` · 성공: `{pub.get('ok')}` · 메시지: {pub.get('detail', '')}"]
+        if pub.get("commit"):
+            lines += ["", f"## 4. 배포 기록", f"- 커밋 `{pub.get('commit')}` · 배포 성공 `{pub.get('ok')}`"]
     md_path = out_dir / f"{stamp}.md"
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return md_path
