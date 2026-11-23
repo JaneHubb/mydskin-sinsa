@@ -11,7 +11,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .diagnosis import DiagnosisAgent
+from .diagnosis import DiagnosisAgent, fetch_competitor_pages
+from .evidence import EvidenceResearchAgent
 from .orchestrator import OrchestratorAgent
 from .prechecks import norm_path
 from .query_discovery import QueryDiscoveryAgent
@@ -99,6 +100,7 @@ class GeoPipeline:
         self.strict_omission_check, self.max_rejections = strict_omission_check, max_rejections
         self.query_agent = QueryDiscoveryAgent(llm)
         self.diagnosis_agent = DiagnosisAgent(llm)
+        self.evidence_agent = EvidenceResearchAgent(llm)
         self.orchestrator = OrchestratorAgent(llm)
         self.strategy = StrategyAgent(llm)
 
@@ -126,7 +128,8 @@ class GeoPipeline:
         profile, facts, rules = self._cfg("site_profile.json"), self._cfg("brand_facts.json"), self._cfg("edit_rules.json")
         summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
         window = self.window_provider() if self.window_provider else None
-        weaknesses = self.diagnosis_agent.run(summary, competitors).weaknesses if summary else []
+        comp_pages = fetch_competitor_pages(competitors, exclude_domains=profile.get("brand_domains")) if summary else []
+        weaknesses = self.diagnosis_agent.run(summary, competitors, competitor_pages=comp_pages).weaknesses if summary else []
         weaknesses += fact_weaknesses(audit_findings or [], profile["brand"])  # 사실 불일치는 항상 최우선 입력
         diagnosis = Diagnosis(weaknesses=weaknesses)
         if not summary and not weaknesses:
@@ -136,8 +139,15 @@ class GeoPipeline:
         plan = self.orchestrator.plan(diagnosis, profile, facts, audit_findings)
         if not plan.priority_targets:
             return {"status": "no_plan", "diagnosis": diagnosis.model_dump()}
+        evidences = self.evidence_agent.run(plan, weaknesses, profile["brand"])
+        effective_facts = {**facts, "facts": facts.get("facts", []) + evidences}
+        if evidences:
+            ev_ids = [e["fact_id"] for e in evidences]
+            for t in plan.priority_targets:
+                if t.strategy_type == "content":
+                    t.allowed_fact_ids = list(dict.fromkeys(t.allowed_fact_ids + ev_ids))
         files = {t.file: self.repo.read(t.file) or "" for t in plan.priority_targets}
-        rev = run_revision_loop(plan=plan, files=files, brand_facts=facts, edit_rules=rules, site_profile=profile,
+        rev = run_revision_loop(plan=plan, files=files, brand_facts=effective_facts, edit_rules=rules, site_profile=profile,
                                 strategy=self.strategy, orchestrator=self.orchestrator,
                                 max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check)
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,

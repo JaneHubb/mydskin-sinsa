@@ -52,6 +52,7 @@ class PriorityTarget(_Strict):
     file: str
     goal: str
     allowed_fact_ids: list[str]
+    strategy_type: Literal["html", "content"] = "html"
 
 
 class Plan(_Strict):
@@ -88,6 +89,20 @@ class ExtractedFact(_Strict):
     value: str
     source: str
     source_quote: str
+
+
+class EvidenceItem(_Strict):
+    fact_id: str
+    type: Literal["treatment", "product", "doctor", "other"]
+    key: str
+    value: str
+    source: str
+    source_quote: str
+    source_kind: Literal["paper", "medical_news", "official_blog", "official_youtube", "official_threads", "official_instagram"]
+
+
+class EvidenceSet(_Strict):
+    evidences: list[EvidenceItem]
 
 
 class ExtractedFacts(_Strict):

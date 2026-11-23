@@ -33,7 +33,11 @@ class OrchestratorAgent(BaseAgent):
         for t in plan.priority_targets:  # 범위 밖 파일·미검증 팩트는 코드로 제거
             f = norm_path(t.file)
             if is_editable(f, site_profile) and not is_protected(f, site_profile):
-                targets.append(PriorityTarget(file=f, goal=t.goal, allowed_fact_ids=[i for i in t.allowed_fact_ids if i in usable]))
+                targets.append(PriorityTarget(
+                    file=f, goal=t.goal,
+                    allowed_fact_ids=[i for i in t.allowed_fact_ids if i in usable],
+                    strategy_type=t.strategy_type,
+                ))
         return Plan(priority_targets=targets)
 
     # ----- 검수/게이트키퍼 모드 -----
@@ -55,7 +59,12 @@ class OrchestratorAgent(BaseAgent):
                 "cited_fact_ids": sorted(set(ids)),
             })
         d: GateDecision = self._call(
-            {"strict_omission_check": strict_omission_check, "brand_facts": brand_facts.get("facts", []), "changes": changes},
+            {
+                "strict_omission_check": strict_omission_check,
+                "brand_facts": brand_facts.get("facts", []),
+                "site_policies": edit_rules.get("site_policies", []),
+                "changes": changes,
+            },
             name="orchestrator_gatekeeper", prompt_file="orchestrator_gatekeeper.md", schema=GateDecision,
             history=None,  # 플래닝 히스토리와 완전히 분리된 단발 호출
         )
