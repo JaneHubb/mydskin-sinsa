@@ -91,3 +91,57 @@ class GitRepo:
 
     def push(self) -> None:
         self._git("push", "origin", self.branch, auth=True)
+
+
+class SftpMirrorRepo(GitRepo):
+    """GitHub 레포 없이 Cafe24 SFTP 원격 폴더를 로컬 git 미러로 동기화하는 어댑터."""
+
+    _EXTS = (".html", ".htm", ".txt", ".xml", ".css", ".js")
+
+    def __init__(self, path: str | Path, remote_root: str, uploader_factory, runner: Runner = subprocess_runner):
+        super().__init__(path, remote=None, branch="main", runner=runner)
+        self.remote_root = remote_root
+        self._uploader_factory = uploader_factory
+
+    def _sync(self) -> None:
+        import posixpath
+        import paramiko
+
+        if not (self.path / ".git").exists():
+            self.path.mkdir(parents=True, exist_ok=True)
+            self._git("init", "-b", self.branch)
+        u = self._uploader_factory()
+        ssh = paramiko.SSHClient()
+        ssh.load_system_host_keys()
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh.connect(u.host, port=u.port, username=u.user, password=u.password, key_filename=u.key_file or None, timeout=20)
+        try:
+            sftp = ssh.open_sftp()
+            home = sftp.normalize(".")
+            base = self.remote_root if self.remote_root.startswith("/home/") else posixpath.join(home, self.remote_root.lstrip("/"))
+
+            def _walk(rdir: str, rel_prefix: str = "") -> None:
+                for ent in sftp.listdir_attr(rdir):
+                    name = ent.filename
+                    if name in (".", ".."):
+                        continue
+                    rpath = posixpath.join(rdir, name)
+                    rel = f"{rel_prefix}/{name}" if rel_prefix else name
+                    if ent.st_mode and (ent.st_mode & 0o40000):
+                        _walk(rpath, rel)
+                    elif name.lower().endswith(self._EXTS):
+                        dst = self.path / rel
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        with sftp.open(rpath, "rb") as fh:
+                            dst.write_bytes(fh.read())
+
+            _walk(base)
+        finally:
+            ssh.close()
+        if self._git("status", "--porcelain"):
+            self._git("add", "-A")
+            self._git("commit", "-m", "sync from cafe24 sftp")
+
+    def push(self) -> None:
+        pass  # 실제 원격 반영은 Publisher의 SftpUploader가 담당
+

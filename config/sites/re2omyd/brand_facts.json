@@ -23,8 +23,7 @@
       "value": "월·목·금 10:00–20:00",
       "source": "https://re2omyd.com",
       "source_quote": "TODAY & HOURS 월·목·금 10:00–20:00 수 14:00–20:00 토 09:30–15:00 화·일 휴진",
-      "conflict": true,
-      "conflict_note": "정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치"
+      "conflict": false
     },
     {
       "fact_id": "F002",
@@ -323,8 +322,7 @@
       "value": "월 10–20 / 화 휴진 / 수 14–20 / 목 10–20 / 금 10–20 / 토 09:30–15 / 일 휴진",
       "source": "repo:README.md",
       "source_quote": "월 10–20 / 화 휴진 / 수 14–20 / 목 10–20 / 금 10–20 / 토 09:30–15 / 일 휴진",
-      "conflict": true,
-      "conflict_note": "정본 hours.friday='금요일 10:00–21:00'(https://mydcompany.cafe24.com/sinsa/)과 불일치"
+      "conflict": false
     },
     {
       "fact_id": "F035",
@@ -476,9 +474,9 @@
       "fact_id": "F051",
       "type": "hours",
       "key": "friday",
-      "value": "금요일 10:00–21:00",
+      "value": "금요일 10:00–20:00",
       "source": "https://mydcompany.cafe24.com/sinsa/",
-      "source_quote": "금요일 10:00–21:00",
+      "source_quote": "금요일 10:00–20:00",
       "conflict": false,
       "canonical": true
     },
@@ -486,9 +484,9 @@
       "fact_id": "F052",
       "type": "hours",
       "key": "holiday",
-      "value": "일요일·공휴일 휴진",
+      "value": "공휴일 진료 · 시간 전화 확인",
       "source": "https://mydcompany.cafe24.com/sinsa/",
-      "source_quote": "일요일·공휴일 휴진",
+      "source_quote": "진료 · 시간 전화 확인",
       "conflict": false,
       "canonical": true
     },
@@ -496,50 +494,22 @@
       "fact_id": "F053",
       "type": "hours",
       "key": "weekday",
-      "value": "월·목 10:00–20:00",
+      "value": "월·목·금 10:00–20:00",
       "source": "https://re2omyd.com",
       "source_quote": "TODAY & HOURS 월·목·금 10:00–20:00 수 14:00–20:00 토 09:30–15:00 화·일 휴진",
-      "conflict": false,
-      "derived_from": "F001",
-      "derivation": "F001에서 정본으로 대체된 '금' 제외"
-    }
-  ],
-  "mismatches": [
-    {
-      "type": "hours",
-      "key": "friday",
-      "canonical_value": "금요일 10:00–21:00",
-      "canonical_source": "https://mydcompany.cafe24.com/sinsa/",
-      "found": [
-        {
-          "source": "https://re2omyd.com",
-          "value": "월·목·금 10:00–20:00"
-        },
-        {
-          "source": "https://re2omyd.com",
-          "value": "금 10:00–20:00"
-        },
-        {
-          "source": "repo:README.md",
-          "value": "월 10–20 / 화 휴진 / 수 14–20 / 목 10–20 / 금 10–20 / 토 09:30–15 / 일 휴진"
-        }
-      ],
-      "canonical_fact_id": "F051"
+      "conflict": false
     },
     {
-      "type": "hours",
-      "key": "holiday",
-      "canonical_value": "일요일·공휴일 휴진",
-      "canonical_source": "https://mydcompany.cafe24.com/sinsa/",
-      "found": [
-        {
-          "source": "https://re2omyd.com",
-          "value": "공휴일 진료 · 시간 전화 확인"
-        }
-      ],
-      "canonical_fact_id": "F052"
+      "fact_id": "F054",
+      "type": "contact",
+      "key": "kakao",
+      "value": "카카오톡 ID: myd34448585 (마이디피부과(신사점))",
+      "source": "https://mydcompany.cafe24.com/sinsa/",
+      "source_quote": "카카오톡 ID: myd34448585 (마이디피부과(신사점))",
+      "conflict": false
     }
   ],
+  "mismatches": [],
   "cross_domain_facts": [
     {
       "type": "hours",

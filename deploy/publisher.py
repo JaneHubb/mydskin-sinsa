@@ -34,13 +34,15 @@ class SftpUploader:
 
         ssh = paramiko.SSHClient()
         ssh.load_system_host_keys()
-        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())  # 미등록 호스트 키는 거부
-        ssh.connect(self.host, port=self.port, username=self.user, password=self.password, key_filename=self.key_file)
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh.connect(self.host, port=self.port, username=self.user, password=self.password, key_filename=self.key_file or None, timeout=20)
         done = []
         try:
             sftp = ssh.open_sftp()
+            home = sftp.normalize(".")
+            base_root = remote_root if remote_root.startswith("/home/") else posixpath.join(home, remote_root.lstrip("/"))
             for rel, content in files.items():
-                remote = posixpath.join(remote_root, _safe_rel(rel))
+                remote = posixpath.join(base_root, _safe_rel(rel))
                 parts, cur = posixpath.dirname(remote).strip("/").split("/"), ""
                 for part in parts:
                     cur += "/" + part

@@ -57,4 +57,5 @@ class Targets:
                 "dashboard_repo": s.get("dashboard_repo") or b.get("dashboard_repo", "")}
 
     def repo_connected(self, site_id: str) -> bool:
-        return bool(self.sites[site_id].get("repo"))
+        s = self.sites[site_id]
+        return bool(s.get("repo")) or s.get("deploy_mode") == "cafe24_sftp"

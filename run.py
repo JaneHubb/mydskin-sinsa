@@ -13,7 +13,7 @@ from agents.onboarding import Onboarding, OnboardingInput
 from collector import storage
 from collector.gpt_runner import KST, GptRunner, collect_once, preflight
 from collector.targets import Targets
-from deploy.git_repo import GitRepo
+from deploy.git_repo import GitRepo, SftpMirrorRepo
 from deploy.http import HttpClient
 from deploy.publisher import DryRunPublisher, Publisher, uploader_from_env
 
@@ -49,8 +49,12 @@ def _need_repo(T: Targets, site_id: str, command: str) -> None:
                  f"config/targets.json sites.{site_id}.repo 를 채우세요(discover·collect·dashboard는 가능).")
 
 
-def _repo(name: str, required: bool) -> GitRepo:
+def _repo(name: str, required: bool, site: dict | None = None) -> GitRepo:
     if not name:
+        if site and site.get("deploy_mode") == "cafe24_sftp":
+            repo = SftpMirrorRepo(ROOT / "workdir" / f"cafe24__{site['site_id']}", site["remote_path"], uploader_from_env)
+            repo.sync(required=required)
+            return repo
         sys.exit("소스 레포(owner/name)가 비어 있습니다. config/targets.json 의 repo 를 채우세요.")
     repo = GitRepo(ROOT / "workdir" / name.replace("/", "__"), f"https://github.com/{name}.git", token=os.getenv("GITHUB_TOKEN"))
     repo.sync(required=required)
@@ -185,12 +189,12 @@ def main() -> None:
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return
 
-    site_id = a.target or "re2omyd"
-    site = T.site(site_id)
-    cfg, data = _dirs(site)
-    _need_repo(T, site_id, a.command)
     if a.command == "onboard":
-        repo = _repo(site["repo"], required=not a.no_deploy)
+        site_id = a.target or "re2omyd"
+        site = T.site(site_id)
+        cfg, data = _dirs(site)
+        _need_repo(T, site_id, a.command)
+        repo = _repo(site["repo"], required=not a.no_deploy, site=site)
         ob = Onboarding(get_llm(), repo, HttpClient(), cfg)
         fields = OnboardingInput.__dataclass_fields__
         state = ob.run(OnboardingInput(**{k: v for k, v in site.items() if k in fields}), force=a.force)
@@ -198,32 +202,38 @@ def main() -> None:
         print(json.dumps({"findings": state["findings"], "publish": res.to_dict() if res else None}, ensure_ascii=False, indent=2))
         return
 
-    profile = json.loads((cfg / "site_profile.json").read_text(encoding="utf-8"))
-    repo = _repo(profile["source_repo"], required=not a.dry_run)
+    ids = list(T.sites) if a.target == "all" else [a.target or "re2omyd"]
+    for site_id in ids:
+        site = T.site(site_id)
+        cfg, data = _dirs(site)
+        _need_repo(T, site_id, a.command)
+        profile = json.loads((cfg / "site_profile.json").read_text(encoding="utf-8"))
+        repo = _repo(profile["source_repo"], required=not a.dry_run, site=site)
 
-    now = datetime.now(KST)
-    since = storage.weekly_since(data / "traces", now)  # 최근 7일, 직전 주간 실행이 더 오래됐으면 그 이후 전부
+        now = datetime.now(KST)
+        since = storage.weekly_since(data / "traces", now)  # 최근 7일, 직전 주간 실행이 더 오래됐으면 그 이후 전부
 
-    def _with_db(fn):
-        conn = storage.connect(data / "geo.db")  # 수집 전이면 빈 DB → 표본 0으로 진행
-        try:
-            return fn(conn)
-        finally:
-            conn.close()
+        def _with_db(fn):
+            conn = storage.connect(data / "geo.db")  # 수집 전이면 빈 DB → 표본 0으로 진행
+            try:
+                return fn(conn)
+            finally:
+                conn.close()
 
-    def summary():
-        return _with_db(lambda c: storage.summarize(c, since))
+        def summary():
+            return _with_db(lambda c: storage.summarize(c, since))
 
-    def window():
-        return _with_db(lambda c: storage.window_info(c, since, now.isoformat()))
+        def window():
+            return _with_db(lambda c: storage.window_info(c, since, now.isoformat()))
 
-    pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=repo, publisher=_publisher(profile, repo, a.dry_run, site_id),
-                       summary_provider=summary, window_provider=window, trace_dir=data / "traces",
-                       strict_omission_check=a.strict_omission_check)
-    audit = json.loads((cfg / "audit.json").read_text(encoding="utf-8"))["findings"] if (cfg / "audit.json").exists() else None
-    r = pipe.weekly_cycle(audit)
-    print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "data_window", "publish")},
-                     ensure_ascii=False, indent=2))
+        pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=repo, publisher=_publisher(profile, repo, a.dry_run, site_id),
+                           summary_provider=summary, window_provider=window, trace_dir=data / "traces",
+                           strict_omission_check=a.strict_omission_check)
+        audit = json.loads((cfg / "audit.json").read_text(encoding="utf-8"))["findings"] if (cfg / "audit.json").exists() else None
+        r = pipe.weekly_cycle(audit)
+        print(f"=== {site_id} ===")
+        print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "data_window", "publish")},
+                         ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

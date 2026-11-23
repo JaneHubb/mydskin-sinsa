@@ -56,7 +56,7 @@
       "homepage_url": "https://mydcompany.cafe24.com/sinsa/",
       "repo": "",
       "deploy_mode": "cafe24_sftp",
-      "remote_path": "/sinsa/",
+      "remote_path": "www/sinsa/",
       "focus_pages": [
         "skin-botox.html"
       ],
@@ -65,7 +65,7 @@
       ],
       "canonical_sources": {},
       "config_dir": "config/sites/sinsa",
-      "notes": "소스 레포·SFTP 미연결: discover·collect·dashboard만 가능. 연결 후 repo(owner/name)와 .env 의 CAFE24_* 를 채우면 onboard·weekly 가능. 루트 sitemap.xml HTTP 500, 구버전 /new/*.php 색인 우선 이슈 점검 대상."
+      "notes": "Cafe24 SFTP(www/sinsa/) 직접 미러링·배포 연결. www.mydskin.co.kr/sinsa/ 와 동일 서버."
     }
   }
 }
