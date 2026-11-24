@@ -71,7 +71,7 @@ tail -n 40 logs/collect.log
 
 | 시각 | 명령 | 하는 일 |
 |---|---|---|
-| 매시 정각 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `collect` | 짝수시 `re2o`, 홀수시 `스킨보톡스` ChatGPT 수집 |
+| 매시 정각 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `collect` | `re2o`와 `스킨보톡스` 두 키워드 ChatGPT 동시 수집 (`slot_hours=1`, 키워드당 하루 24세션) |
 | 매일 23:30 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `daily` | 수집 데이터 집계 및 대시보드 업데이트 |
 | 매주 월 21:30 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `weekly --target all` | 주간 진단·전략·검수·자동 반영 |
 
