@@ -375,11 +375,16 @@ def main(argv: list[str]) -> int:
         print(f"웹 루트: {parent} (root 목록: {', '.join(sorted(t.listdir('.'))[:8])} ...)")
 
         if restore:
-            existing = _find_disabled(t, base)
-            if not existing:
-                print(f"되돌릴 `{DISABLED}` 디렉터리가 없습니다.")
-                return 0
-            src = _join(base, existing[0])
+            src = _join(base, DISABLED)
+            if not t.exists(src):
+                try:
+                    existing = _find_disabled(t, base)
+                except Exception:
+                    existing = []
+                if not existing:
+                    print(f"되돌릴 `{DISABLED}` 디렉터리가 없습니다.")
+                    return 0
+                src = _join(base, existing[0])
             dst = new_path
             if t.exists(dst):
                 print(f"`{dst}` 가 이미 있어 되돌리지 않았습니다. 서버 상태를 먼저 확인하세요.")
