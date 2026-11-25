@@ -356,6 +356,7 @@ def _find_disabled(t, base: str) -> list[str]:
 def main(argv: list[str]) -> int:
     dry = "--dry-run" in argv
     restore = "--restore" in argv
+    no_backup = "--no-backup" in argv
 
     _load_env(ROOT / ".env")
     c = _creds()
@@ -390,22 +391,26 @@ def main(argv: list[str]) -> int:
             _http_check(CHECK_URLS)
             return 0
 
-        print(f"\n[1/3] `{new_path}` 내부 목록·백업")
-        names = sorted(t.listdir(new_path))
-        print(f"  항목 {len(names)}개: {', '.join(names[:20])}{' …' if len(names) > 20 else ''}")
-        bdir = _backup_dir()
-        files, total, skipped = _backup_tree(t, new_path, bdir)
-        manifest = {
-            "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-            "remote_dir": new_path,
-            "files": files,
-            "bytes": total,
-            "skipped": skipped,
-        }
-        (bdir / "_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"  백업 완료: {files}개 파일 · {total:,} bytes → {bdir.relative_to(ROOT) if bdir.is_relative_to(ROOT) else bdir}")
-        if skipped:
-            print(f"  건너뛴 파일 {len(skipped)}개: {', '.join(skipped[:5])}")
+        bdir = None
+        if no_backup:
+            print(f"\n[1/3] --no-backup: 로컬 다운로드 백업 생략 (서버에 `{_join(base, DISABLED)}` 로 그대로 보존됩니다)")
+        else:
+            print(f"\n[1/3] `{new_path}` 내부 목록·백업")
+            names = sorted(t.listdir(new_path))
+            print(f"  항목 {len(names)}개: {', '.join(names[:20])}{' …' if len(names) > 20 else ''}")
+            bdir = _backup_dir()
+            files, total, skipped = _backup_tree(t, new_path, bdir)
+            manifest = {
+                "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "remote_dir": new_path,
+                "files": files,
+                "bytes": total,
+                "skipped": skipped,
+            }
+            (bdir / "_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"  백업 완료: {files}개 파일 · {total:,} bytes → {bdir.relative_to(ROOT) if bdir.is_relative_to(ROOT) else bdir}")
+            if skipped:
+                print(f"  건너뛴 파일 {len(skipped)}개: {', '.join(skipped[:5])}")
 
         if dry:
             print("\n[2/3] --dry-run 이므로 이름 변경은 하지 않습니다.")
@@ -424,7 +429,8 @@ def main(argv: list[str]) -> int:
         ok = all(r["status"] in (403, 404, 410) for r in rows)
         print("\n" + ("비활성화 확인됨: /new/ 가 더 이상 200이 아닙니다." if ok
                       else "주의: 아직 200이 나옵니다. 서버 캐시일 수 있으니 1~2분 뒤 다시 확인하세요."))
-        print(f"되돌리려면: python3 scripts/disable_new_cafe24.py --restore   (백업: {bdir.name})")
+        backup_note = f"   (백업: {bdir.name})" if bdir else "   (서버 _disabled_new에서 즉시 복구)"
+        print(f"되돌리려면: python3 scripts/disable_new_cafe24.py --restore{backup_note}")
         return 0 if ok else 1
     finally:
         t.close()
