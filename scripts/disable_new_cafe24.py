@@ -101,6 +101,15 @@ class SftpTransport:
     def listdir(self, path: str) -> list[str]:
         return self.sftp.listdir(path)
 
+    def entries(self, path: str) -> list[tuple[str, bool, int]]:
+        """(이름, 디렉터리 여부, 바이트 크기) — 파일마다 stat 한 번씩만."""
+        out = []
+        for name in self.sftp.listdir(path):
+            st = self.sftp.stat(f"{path}/{name}")
+            is_dir = stat_mod.S_ISDIR(st.st_mode)
+            out.append((name, is_dir, 0 if is_dir else st.st_size))
+        return sorted(out)
+
     def isdir(self, path: str) -> bool:
         try:
             return stat_mod.S_ISDIR(self.sftp.stat(path).st_mode)
@@ -170,6 +179,32 @@ class FtpTransport:
                 if len(parts) >= 9:
                     names.append(parts[8])
             return [n for n in names if n not in (".", "..")]
+
+    def entries(self, path: str) -> list[tuple[str, bool, int]]:
+        """(이름, 디렉터리 여부, 바이트 크기). MLSD 우선, 안 되면 LIST 파싱."""
+        try:
+            out = []
+            for name, facts in self.ftp.mlsd(path):
+                if name in (".", ".."):
+                    continue
+                is_dir = facts.get("type") == "dir"
+                out.append((name, is_dir, 0 if is_dir else int(facts.get("size", 0))))
+            return sorted(out)
+        except (ftplib.error_perm, AttributeError):
+            lines: list[str] = []
+            self.ftp.retrlines(f"LIST {path}", lines.append)
+            out = []
+            for line in lines:
+                parts = line.split(maxsplit=8)
+                if len(parts) < 9 or parts[8] in (".", ".."):
+                    continue
+                is_dir = line.startswith("d")
+                try:
+                    size = 0 if is_dir else int(parts[4])
+                except (IndexError, ValueError):
+                    size = 0
+                out.append((parts[8], is_dir, size))
+            return sorted(out)
 
     def isdir(self, path: str) -> bool:
         try:
@@ -258,16 +293,15 @@ def _backup_tree(t, remote_dir: str, local_dir: Path) -> tuple[int, int, list[st
 
     def walk(remote: str, local: Path, rel: str) -> None:
         nonlocal files, total
-        for name in sorted(t.listdir(remote)):
+        for name, is_dir, size in t.entries(remote):
             rpath = f"{remote}/{name}"
             lpath = local / name
             rrel = f"{rel}/{name}" if rel else name
-            if t.isdir(rpath):
+            if is_dir:
                 lpath.mkdir(parents=True, exist_ok=True)
                 walk(rpath, lpath, rrel)
                 continue
             try:
-                size = t.size(rpath)
                 if size > MAX_BACKUP_BYTES:
                     skipped.append(f"{rrel} ({size} bytes, 상한 초과)")
                     print(f"  [건너뜀] {rrel} ({size:,} bytes)")
