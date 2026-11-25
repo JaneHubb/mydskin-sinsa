@@ -43,8 +43,8 @@ from run import _load_env  # noqa: E402
 NEW_DIR = "new"
 DISABLED = "_disabled_new"
 CHECK_URLS = [
-    "https://mydcompany.cafe24.com/new/",
-    "http://www.mydskin.co.kr/new/",
+    "https://mydcompany.cafe24.com/new/",   # 카페24 임시 도메인(같은 서버의 별칭)
+    "http://www.mydskin.co.kr/new/",        # 표준 도메인
 ]
 MAX_BACKUP_BYTES = 20 * 1024 * 1024  # 파일 1개 백업 상한(넘으면 목록만 남기고 건너뜀)
 
@@ -129,6 +129,10 @@ class SftpTransport:
 
     def size(self, path: str) -> int:
         return self.sftp.stat(path).st_size
+
+    def put(self, path: str, data: bytes) -> None:
+        with self.sftp.open(path, "wb") as f:
+            f.write(data)
 
     def rename(self, src: str, dst: str) -> None:
         if hasattr(self.sftp, "posix_rename"):
@@ -239,6 +243,9 @@ class FtpTransport:
         except ftplib.all_errors:
             pass
         return len(self.read(path)) if not self.isdir(path) else 0
+
+    def put(self, path: str, data: bytes) -> None:
+        self.ftp.storbinary(f"STOR {path}", io.BytesIO(data))
 
     def rename(self, src: str, dst: str) -> None:
         self.ftp.rename(src, dst)

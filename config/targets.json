@@ -15,12 +15,13 @@
     "alias_all_of": [],
     "brand_domains": [
       "re2omyd.com",
-      "mydcompany.cafe24.com/sinsa",
-      "mydskin.co.kr/sinsa"
+      "mydskin.co.kr/sinsa",
+      "mydcompany.cafe24.com/sinsa"
     ],
     "drive_folder_id": "",
     "dashboard_repo": "",
-    "_alias_note": "aliases 중 하나라도 나오면 같은 병원으로 집계(공백·대소문자 무시). '안봉균'은 원장 이름. alias_all_of: 모든 단어가 함께 나와야 매칭되는 규칙(현재 미사용)."
+    "_alias_note": "aliases 중 하나라도 나오면 같은 병원으로 집계(공백·대소문자 무시). '안봉균'은 원장 이름. alias_all_of: 모든 단어가 함께 나와야 매칭되는 규칙(현재 미사용).",
+    "_domain_note": "brand_domains 는 표준 도메인(mydskin.co.kr)과 카페24 임시 도메인(mydcompany.cafe24.com)을 모두 인식하도록 둔다. ChatGPT 답변이 예전 도메인을 인용해도 같은 브랜드 인용으로 집계하기 위함이다."
   },
   "keywords": [
     {
@@ -44,17 +45,17 @@
       "remote_path": "/",
       "focus_pages": [],
       "cross_check_urls": [
-        "https://mydcompany.cafe24.com/sinsa/"
+        "http://www.mydskin.co.kr/sinsa/"
       ],
       "canonical_sources": {
-        "hours.friday": "https://mydcompany.cafe24.com/sinsa/",
-        "hours.holiday": "https://mydcompany.cafe24.com/sinsa/"
+        "hours.friday": "http://www.mydskin.co.kr/sinsa/",
+        "hours.holiday": "http://www.mydskin.co.kr/sinsa/"
       },
       "config_dir": "config/sites/re2omyd",
       "notes": "정적 HTML. CNAME·privacy.html·Supabase 상담게시판 보호 필수."
     },
     "sinsa": {
-      "homepage_url": "https://mydcompany.cafe24.com/sinsa/",
+      "homepage_url": "http://www.mydskin.co.kr/sinsa/",
       "repo": "",
       "deploy_mode": "cafe24_sftp",
       "remote_path": "www/sinsa/",
@@ -66,7 +67,7 @@
       ],
       "canonical_sources": {},
       "config_dir": "config/sites/sinsa",
-      "notes": "Cafe24 SFTP(www/sinsa/) 직접 미러링·배포 연결. www.mydskin.co.kr/sinsa/ 와 동일 서버."
+      "notes": "Cafe24 SFTP(www/sinsa/) 직접 미러링·배포 연결. 표준 도메인은 http://www.mydskin.co.kr/sinsa/ 이고 mydcompany.cafe24.com 은 같은 서버의 임시 도메인(별칭). 사이트 문서의 canonical·JSON-LD·sitemap·llms.txt 는 표준 도메인으로 유지한다(scripts/switch_sinsa_mydskin.py)."
     }
   }
 }

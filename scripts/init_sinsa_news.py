@@ -38,7 +38,7 @@ def main() -> None:
         sm_path = f"{remote_dir.rsplit('/', 1)[0]}/sitemap.xml" if "/" in remote_dir else "www/sitemap.xml"
         with sftp.open(sm_path, "r") as f:
             sm = f.read().decode("utf-8")
-        news_loc = "https://mydcompany.cafe24.com/sinsa/news.html"
+        news_loc = "http://www.mydskin.co.kr/sinsa/news.html"
         if news_loc not in sm and "</urlset>" in sm:
             entry = (
                 "  <url>\n"
@@ -62,7 +62,7 @@ def main() -> None:
             prof_path.write_text(json.dumps(prof, ensure_ascii=False, indent=2), encoding="utf-8")
             print("Added news.html to config/sites/sinsa/site_profile.json")
 
-    with urllib.request.urlopen("https://mydcompany.cafe24.com/sinsa/news.html", timeout=15) as r:
+    with urllib.request.urlopen("http://www.mydskin.co.kr/sinsa/news.html", timeout=15) as r:
         print("LIVE HTTP:", r.status)
 
 

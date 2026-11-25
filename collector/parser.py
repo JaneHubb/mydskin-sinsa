@@ -70,7 +70,11 @@ def _domain(url: str) -> str:
 
 
 def _is_brand_url(url: str, brand_domains: list[str]) -> bool:
-    """brand_domains 예: "re2omyd.com"(서브도메인 포함) 또는 "mydcompany.cafe24.com/sinsa"(경로 한정)."""
+    """brand_domains 예: "re2omyd.com"(서브도메인 포함) 또는 "mydskin.co.kr/sinsa"(경로 한정).
+
+    sinsa 표준 도메인은 mydskin.co.kr 이고, mydcompany.cafe24.com 은 같은 서버의 임시 도메인이다.
+    예전 답변이 카페24 도메인을 인용해도 같은 브랜드 인용으로 집계하려면 두 도메인을 모두 넣아 둔다.
+    """
     u = urlsplit(url)
     host = u.netloc.lower().removeprefix("www.")
     target = (host + u.path).rstrip("/") + "/"

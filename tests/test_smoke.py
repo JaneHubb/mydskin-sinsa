@@ -679,6 +679,30 @@ def test_parse_turn_with_aliases_and_rule():
     assert (listed["recommended"], listed["rank"], listed["competitors"]) == (1, 2, ["A의원", "B피부과"])
 
 
+def test_brand_domains_recognize_standard_and_cafe24_alias():
+    """sinsa 표준 도메인(mydskin.co.kr)과 카페24 임시 도메인이 모두 브랜드 인용으로 집계된다."""
+    from collector.parser import parse_turn
+    from collector.targets import Targets
+
+    T = Targets.load(ROOT / "config" / "targets.json")
+    domains = T.brand["brand_domains"]
+    assert "mydskin.co.kr/sinsa" in domains and "mydcompany.cafe24.com/sinsa" in domains
+    assert T.site("sinsa")["homepage_url"] == "http://www.mydskin.co.kr/sinsa/"
+
+    turn = {"answer_text": "설명", "sources": [
+        {"url": "http://www.mydskin.co.kr/sinsa/skin-botox.html", "section": "citation"},
+        {"url": "https://mydcompany.cafe24.com/sinsa/skin-botox.html", "section": "citation"},
+    ]}
+    r = parse_turn(turn, ALIASES, domains, RULES)
+    assert r["cited"] == 1 and r["source_domains"] == []  # 둘 다 브랜드 페이지 → 경쟁사 출처 아님
+
+    outside = {"answer_text": "설명", "sources": [
+        {"url": "http://www.mydskin.co.kr/other/", "section": "citation"},
+        {"url": "https://mydcompany.cafe24.com/other/", "section": "citation"},
+    ]}
+    assert parse_turn(outside, ALIASES, domains, RULES)["cited"] == 0  # /sinsa 밖 경로는 인용 아님
+
+
 def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     from collector.gpt_runner import QueriesMissing
     from collector.targets import Targets, TargetError

@@ -63,7 +63,7 @@ class OnboardingInput:
     brand_domains: list[str] = field(default_factory=list)       # 인용 판정용 도메인(경로 한정 가능)
     focus_pages: list[str] = field(default_factory=list)
     dashboard_repo: str = ""
-    # 도메인 간 값이 다를 때 정본으로 삼을 출처. 예: {"hours.friday": "https://mydcompany.cafe24.com/sinsa/"}
+    # 도메인 간 값이 다를 때 정본으로 삼을 출처. 예: {"hours.friday": "http://www.mydskin.co.kr/sinsa/"}
     canonical_sources: dict[str, str] = field(default_factory=dict)
 
 

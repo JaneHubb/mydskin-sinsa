@@ -1,4 +1,8 @@
-"""sinsa:index.html JSON-LD 및 sinsa:llms.txt 자동 생성·업로드 + sinsa/audit.json 갱신."""
+"""sinsa:index.html JSON-LD 및 sinsa:llms.txt 자동 생성·업로드 + sinsa/audit.json 갱신.
+
+사이트 문서의 표준 도메인은 `http://www.mydskin.co.kr/sinsa/` 이다.
+(`https://mydcompany.cafe24.com` 은 같은 서버의 임시 도메인 — 여기서 다시 쓰지 않는다.)
+"""
 from __future__ import annotations
 
 import json
@@ -16,7 +20,7 @@ JSON_LD = {
     "@type": "MedicalClinic",
     "name": "마이디피부과의원 신사점",
     "alternateName": ["마이디피부과 신사점", "MYD 피부과 신사점"],
-    "url": "https://mydcompany.cafe24.com/sinsa/",
+    "url": "http://www.mydskin.co.kr/sinsa/",
     "telephone": "+82-2-3444-8585",
     "medicalSpecialty": "Dermatology",
     "address": {
@@ -45,9 +49,9 @@ LLMS_TXT = """# 마이디피부과의원 신사점 (MYD Dermatology Clinic Sinsa
 > 서울 서초구 강남대로 605 휴먼타워 5층(신사역 4번 출구 인근)에 위치한 피부과 전문의 안봉균 대표원장 진료 피부과입니다.
 
 ## 주요 페이지
-- [신사점 메인 안내](https://mydcompany.cafe24.com/sinsa/index.html): 의료진, 진료과목, 오시는 길, 진료시간
-- [스킨보톡스 안내](https://mydcompany.cafe24.com/sinsa/skin-botox.html): 스킨보톡스 시술 개념, 일반 보톡스와의 차이, 주의사항 FAQ
-- [신사점 소식·자료실](https://mydcompany.cafe24.com/sinsa/news.html): 최신 진료 안내 및 시술 정보
+- [신사점 메인 안내](http://www.mydskin.co.kr/sinsa/index.html): 의료진, 진료과목, 오시는 길, 진료시간
+- [스킨보톡스 안내](http://www.mydskin.co.kr/sinsa/skin-botox.html): 스킨보톡스 시술 개념, 일반 보톡스와의 차이, 주의사항 FAQ
+- [신사점 소식·자료실](http://www.mydskin.co.kr/sinsa/news.html): 최신 진료 안내 및 시술 정보
 - [리투오(Re2O) 공식 안내](https://re2omyd.com/re2o.html): ECM 기반 스킨부스터 리투오 안내
 
 ## 진료시간 및 문의
