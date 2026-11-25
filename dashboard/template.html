@@ -119,7 +119,7 @@ for (const [k, label, color] of METRICS) {
   sw.style.background = css(color); l.append(sw, label); t.append(l, el('div', pct(D.overall[k]), 'value')); tiles.append(t);
 }
 { const t = el('div', null, 'card tile'); t.append(el('div', '평균 추천 순위', 'label'), el('div', D.overall.avg_rank ? `${D.overall.avg_rank}위` : '–', 'value')); tiles.append(t); }
-{ const t = el('div', null, 'card tile'); t.append(el('div', '총 대화 세션', 'label'), el('div', String(D.overall.n), 'value')); tiles.append(t); }
+{ const t = el('div', null, 'card tile'); t.append(el('div', '총 대화 세션', 'label'), el('div', `${D.overall.n}회`, 'value')); tiles.append(t); }
 
 function table(id, head, rows) {
   const tb = document.getElementById(id); tb.textContent = '';
@@ -189,9 +189,9 @@ renderHistory();
       const st = qStats[`${i.keyword}||${i.main}`];
       const box = el('div'); box.append(el('div', i.main));
       if (i.followups.length) box.append(el('div', '↳ ' + i.followups.join(' / '), 'q-follow'));
-      return [i.keyword, i.category, box, st ? pct(st.citation_rate) : '–', st ? pct(st.recommendation_rate) : '–', st ? String(st.n) : '0'];
+      return [i.keyword, i.category, box, st ? pct(st.citation_rate) : '–', st ? pct(st.recommendation_rate) : '–', st ? `${st.n}회` : '0회'];
     });
-    table('qList', [['키워드'], ['카테고리'], ['모니터링 질문 (메인 + 꼬리질문)', 'q'], ['인용률', 'num'], ['추천률', 'num'], ['세션', 'num']], rows);
+    table('qList', [['키워드'], ['카테고리'], ['모니터링 질문 (메인 + 꼬리질문)', 'q'], ['인용률', 'num'], ['추천률', 'num'], ['측정 횟수', 'num']], rows);
   };
   qKw.onchange = renderQ;
   renderQ();
@@ -293,7 +293,7 @@ if (window.Chart) {
     new Chart(cvs, {
       type: 'bar',
       data: {
-        labels: segs.map(s => s.category),
+        labels: segs.map(s => [s.category, `(${s.n}회)`]),
         datasets: METRICS.map(([k, label, color]) => ({
           label, data: segs.map(s => +(s[k] * 100).toFixed(1)),
           backgroundColor: css(color), borderRadius: 4, maxBarThickness: 26
@@ -301,7 +301,7 @@ if (window.Chart) {
       },
       options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
         plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxHeight: 8 } },
-          tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y}% (${segs[c.dataIndex].n}세션)` } } },
+          tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y}% (${Math.round(c.parsed.y / 100 * segs[c.dataIndex].n)}/${segs[c.dataIndex].n}회)` } } },
         scales: { y: { min: 0, max: 100, grid, border, ticks: { callback: v => v + '%' } }, x: { grid: { display: false }, border } } }
     });
   });
