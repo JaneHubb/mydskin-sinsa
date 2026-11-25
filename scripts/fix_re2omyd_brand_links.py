@@ -140,7 +140,12 @@ def run(dry_run: bool) -> int:
 
     repo = GitRepo(ROOT / "workdir" / REPO.replace("/", "__"), f"https://github.com/{REPO}.git", token=token)
     print(f"[1/4] 소스 레포 최신화 — {REPO} · {repo.path}")
-    repo.sync(required=not dry_run)
+    try:
+        repo.sync(required=not dry_run)
+    except GitError as exc:
+        print(f"  최신화 실패: {str(exc).splitlines()[-1][:300]}")
+        print("  `.env` 의 GITHUB_TOKEN(contents 쓰기 권한)과 네트워크를 확인하세요.")
+        return 1
     dirty = repo._git("status", "--porcelain")  # noqa: SLF001
     if dirty:
         print("  사본에 커밋되지 않은 변경이 있습니다. 자동화 파일과 섞이지 않도록 중단합니다:")
