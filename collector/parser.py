@@ -45,14 +45,20 @@ class _ListItems(HTMLParser):
 
 
 def list_items(answer_text: str, answer_html: str = "") -> list[str]:
+    ordered, unordered = [], []
     if answer_html:
         p = _ListItems()
         p.feed(answer_html)
-        if p.ordered or p.unordered:
-            return p.ordered or p.unordered
+        ordered, unordered = p.ordered, p.unordered
+    if ordered:
+        return ordered
     lines = answer_text.splitlines()
     numbered = [m.group(1) for m in map(_NUM.match, lines) if m]
-    return numbered if len(numbered) >= 2 else [m.group(1) for m in map(_BUL.match, lines) if m]
+    if len(numbered) >= 2:
+        return numbered
+    if unordered:
+        return unordered
+    return [m.group(1) for m in map(_BUL.match, lines) if m]
 
 
 def _name(item: str) -> str:
