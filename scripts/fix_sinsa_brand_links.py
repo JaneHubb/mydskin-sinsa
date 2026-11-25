@@ -193,7 +193,10 @@ def http_check(tries: int = 3, delay: float = 3.0) -> bool:
 
 # ---------------------------------------------------------------- 원격 읽기
 def _remote_paths(name: str) -> list[str]:
-    return [f"{REMOTE_DIR_PRIMARY}/{name}", f"{REMOTE_DIR_FALLBACK}/{name}"]
+    import os
+    primary = (os.environ.get("CAFE24_REMOTE_DIR") or REMOTE_DIR_PRIMARY).strip("/")
+    dirs = list(dict.fromkeys([primary, REMOTE_DIR_FALLBACK]))       # 순서 유지·중복 제거
+    return [f"{d}/{name}" for d in dirs]
 
 
 def _fetch(t, name: str) -> tuple[str, bytes]:
