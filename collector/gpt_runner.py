@@ -59,13 +59,23 @@ def clean_url(url: str) -> str:
 
 
 def pick_unit(query_sets: list[dict], now: datetime, slot_hours: int = 1) -> dict:
-    """슬롯 번호로 결정적 로테이션: 키워드 → (한 바퀴 돌 때마다) 카테고리 → 질문."""
+    """슬롯 번호로 결정적 로테이션: 키워드 → (한 바퀴 돌 때마다) 카테고리 → 질문.
+
+    카테고리만 남기고 질문을 비운 초기화 상태(12월 초기 생성 전)에서는 ZeroDivisionError 대신
+    무엇을 해야 하는지 담은 QueriesMissing 을 던진다.
+    """
     sets = [q for q in query_sets if q.get("categories")]
     slot = int(now.timestamp() // (slot_hours * 3600))
+    if not sets:
+        raise QueriesMissing("queries.json 에 질문 세트가 없습니다. 먼저 discover 를 실행하세요.")
     qs = sets[slot % len(sets)]
     rnd = slot // len(sets)
-    cat = qs["categories"][rnd % len(qs["categories"])]
-    q = cat["queries"][(rnd // len(qs["categories"])) % len(cat["queries"])]
+    cats = [c for c in qs["categories"] if c.get("queries")]
+    if not cats:
+        raise QueriesMissing(f"queries.json 에 '{qs.get('keyword')}' 메인 질문이 없습니다"
+                             "(카테고리만 남은 초기화 상태). 먼저 discover 를 실행하세요.")
+    cat = cats[rnd % len(cats)]
+    q = cat["queries"][(rnd // len(cats)) % len(cat["queries"])]
     return {"brand": qs["brand"], "keyword": qs["keyword"], "category": cat["name"],
             "main": q["main"], "followups": q.get("followups", [])[:2], "slot": slot}
 
