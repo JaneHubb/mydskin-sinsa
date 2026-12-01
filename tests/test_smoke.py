@@ -10,7 +10,7 @@ import pytest
 from agents import EditorAgent, GeoPipeline, MockLLM, VerifierAgent, run_revision_loop
 from agents.onboarding import DEFAULT_EDIT_RULES, Onboarding, OnboardingInput
 from agents.prechecks import apply_unified_diff, run_prechecks
-from agents.schemas import Patch, Plan
+from agents.schemas import Patch, PlannerResult
 from collector import storage
 from collector.daily_sync import run_daily
 from collector.gpt_runner import KST, GptRunner, collect_once, pick_unit
@@ -171,8 +171,10 @@ def _diff(alt: str) -> str:
             f"+<img src=\"img/hours.jpg\" alt=\"{alt}\">\n <p>평일 10:00 - 19:00</p>\n")
 
 
-def _patch(alt: str, cited=("F001",)) -> dict:
-    return {"patches": [{"file": "index.html", "diff": _diff(alt), "cited_fact_ids": list(cited), "rationale": "이미지 텍스트를 alt로 제공"}]}
+def _patch(alt: str, cited=("F001",), file: str = "index.html") -> dict:
+    """에디터 출력(EditorResult): 고른 파일 1개(`target_file`) + 그 파일의 부분 diff 패치."""
+    return {"target_file": file,
+            "patches": [{"file": file, "diff": _diff(alt), "cited_fact_ids": list(cited), "rationale": "이미지 텍스트를 alt로 제공"}]}
 
 
 @pytest.fixture
@@ -215,11 +217,12 @@ def test_end_to_end(env):
         "query_discovery": {"categories": [{"name": "비교·추천", "queries": [
             {"main": "신사동 리쥬란 잘하는 피부과 추천해줘", "followups": ["진료시간은?", "리주비놀은 어때?", "세 번째(잘려야 함)"]}]}],
             "checked_sources": [], "changes": [], "observed_topics": []},
-        "planner": {"diagnosis": {"cause_type": "content_gap", "diagnosis_summary": "진료시간이 이미지에만 있어 인용되지 않음"},
-                    "plan": {"priority_targets": [
-                        {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F002", "F003"]},
-                        {"file": "privacy.html", "goal": "보호 파일(제거돼야 함)", "allowed_fact_ids": []}]}},
-        "editor_html": editor,   # EditorAgent 는 모드별(editor_html/editor_content)로 호출한다
+        "planner": {"cause_type": "content_gap", "diagnosis_summary": "진료시간이 이미지에만 있어 인용되지 않음",
+                    "gaps": ["진료시간 표 없음", "시맨틱 태그 없음"], "required_evidence": ["진료시간 공식 안내"],
+                    "goal": "PLAN-GOAL-진료시간 이미지 alt 제공"},
+        "editor_html": editor,   # 원인 유형이 프롬프트를 가른다(geo_index=editor_html / content_gap=editor_content)
+        "editor_content": editor,
+        "web_searcher": {"evidences": []},
         "verifier": [
             {"decision": "FAIL", "violations": [{"file": "index.html", "claim": "평일 10:00 - 20:00", "reason": "F001 값(10:00 - 19:00)과 불일치"}]},
             {"decision": "PASS", "violations": []}],
@@ -296,10 +299,16 @@ def test_end_to_end(env):
     # 수치는 수집 데이터 그대로. 테스트 단위: 3턴 대화 중 1턴이라도 인용 → 인용률 1.0
     assert len(w) == 1 and w[0]["keyword"] == "리주비놀" and w[0]["citation_rate"] == 1.0 and w[0]["n"] == 1
     assert result["target"]["keyword"] == "리주비놀" and result["target"]["category"] == w[0]["category"]
-    assert result["planner"]["plan"]["priority_targets"] == [
-        {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F003"],
-         "strategy_type": "html"}]
-    assert result["planner"]["diagnosis"]["cause_type"] == "content_gap"
+    # 플래너는 순수 진단만 내고, 수정 파일은 에디터가 후보 중에서 고른다
+    assert result["planner"]["cause_type"] == "content_gap"        # 인용률 1.0 → 내용·근거 문제
+    assert result["planner"]["goal"] == "PLAN-GOAL-진료시간 이미지 alt 제공"
+    assert result["planner"]["gaps"][:1] == ["진료시간 표 없음"] and "required_evidence" in result["planner"]
+    assert result["target_file"] == "index.html" and result["attempts"][-1]["target_file"] == "index.html"
+    assert not {"plan", "target_file", "diagnosis"} & set(result["planner"])   # 파일·편집 전략은 플래너 출력에 없다
+    ed_call = json.loads(llm.calls_for("editor_content")[0]["messages"][0]["content"])
+    assert {"about.html", "index.html"} <= set(ed_call["editable_pages"])   # 고를 수 있는 후보만 넘긴다
+    assert set(ed_call["files"]) == set(ed_call["editable_pages"])
+    assert not {"CNAME", "privacy.html", "consult.html"} & set(ed_call["editable_pages"])  # 보호 파일 제외
     gates = [a["gate"] for a in result["attempts"]]
     assert [g["decision"] for g in gates] == ["FAIL", "FAIL", "PASS"]
     assert "금지어(superiority)" in gates[0]["violations"][0]["reason"]  # 1차: Python 사전 체크가 LLM 없이 반려
@@ -350,10 +359,12 @@ def test_verifier_rejects_three_times_without_deploy():
     """검수(Verifier)가 계속 반려하면 3차에서 멈추고 배포 대상 파일이 비어 있다."""
     llm = MockLLM({"editor_html": _patch("진료시간 평일 10:00 - 19:00"),
                    "verifier": {"decision": "FAIL", "violations": [{"file": "index.html", "claim": "x", "reason": "과장"}]}})
-    plan = Plan.model_validate({"priority_targets": [{"file": "index.html", "goal": "g", "allowed_fact_ids": ["F001"]}]})
-    rev = run_revision_loop(plan=plan, files={"index.html": INDEX}, brand_facts=FACTS, edit_rules=DEFAULT_EDIT_RULES,
-                            site_profile=PROFILE, editor=EditorAgent(llm), verifier=VerifierAgent(llm))
+    diagnosis = PlannerResult(cause_type="geo_index", diagnosis_summary="s", gaps=["표 없음"], goal="g")
+    rev = run_revision_loop(diagnosis=diagnosis, files={"index.html": INDEX}, brand_facts=FACTS,
+                            edit_rules=DEFAULT_EDIT_RULES, site_profile=PROFILE, editor=EditorAgent(llm),
+                            verifier=VerifierAgent(llm), editable_pages=["index.html"])
     assert rev.decision == "FAIL" and rev.rejections == 2 and len(rev.attempts) == 3 and rev.patched_files == {}
+    assert rev.target_file == "index.html"  # 고르려 한 파일은 기록에 남는다(배포는 안 함)
 
 
 def test_prechecks():
@@ -387,9 +398,8 @@ def test_claude_code_llm(monkeypatch):
     from agents.llm import AnthropicLLM, ClaudeCodeError
 
     runs = []
-    replies = [json.dumps({"diagnosis": {"cause_type": "geo_index", "diagnosis_summary": "이미지 속 텍스트 — 구조 문제"},
-                           "plan": {"priority_targets": [{"file": "index.html", "goal": "PLAN-GOAL-alt",
-                                                          "allowed_fact_ids": ["F001"]}]}}),
+    replies = [json.dumps({"cause_type": "geo_index", "diagnosis_summary": "이미지 속 텍스트 — 구조 문제",
+                           "gaps": ["시맨틱 태그 없음"], "required_evidence": [], "goal": "PLAN-GOAL-alt"}),
                "```json\n" + json.dumps({"decision": "PASS", "violations": []}) + "\n```"]
 
     def fake_run(cmd, **kw):
@@ -416,10 +426,11 @@ def test_claude_code_llm(monkeypatch):
 
     target = {"keyword": "k", "category": "c", "citation_rate": 0.0, "recommendation_rate": 0.0,
               "n": 3, "rationale": "인용률 0.0%로 가장 낮음", "goal": "g"}
-    planned = PlannerAgent(llm).run(target=target, site_profile=PROFILE, brand_facts=FACTS)
-    assert planned.plan.priority_targets[0].file == "index.html" and planned.diagnosis.cause_type == "geo_index"
+    planned = PlannerAgent(llm).run(target=target, brand_facts=FACTS)
+    assert planned.cause_type == "geo_index" and planned.goal == "PLAN-GOAL-alt" and planned.gaps == ["시맨틱 태그 없음"]
+    assert planned.required_evidence == []  # geo_index 는 외부 근거를 요청하지 않는다
     decision, patched = VerifierAgent(llm).review({"index.html": INDEX},
-                                                  PatchSet.model_validate(_patch("진료시간 평일 10:00 - 19:00")),
+                                                  PatchSet(patches=[Patch(**_patch("진료시간 평일 10:00 - 19:00")["patches"][0])]),
                                                   FACTS, PROFILE, DEFAULT_EDIT_RULES)
     assert decision.decision == "PASS" and "alt=" in patched["index.html"]
 
@@ -461,39 +472,43 @@ def test_claude_code_llm(monkeypatch):
     # 오류 처리
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=1, stderr="Not logged in", stdout=""))
     with pytest.raises(ClaudeCodeError, match="Not logged in"):
-        bare.complete(agent="x", system="s", messages=[{"role": "user", "content": "q"}], schema=Plan)
+        bare.complete(agent="x", system="s", messages=[{"role": "user", "content": "q"}], schema=PlannerResult)
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=0, stderr="", stdout='{"is_error": true, "result": "limit"}'))
     with pytest.raises(ClaudeCodeError):
-        bare.complete(agent="x", system="s", messages=[{"role": "user", "content": "q"}], schema=Plan)
+        bare.complete(agent="x", system="s", messages=[{"role": "user", "content": "q"}], schema=PlannerResult)
     with pytest.raises(ValueError):
         get_llm("nope")
     assert AnthropicLLM.__name__ == "AnthropicLLM"  # anthropic_api 백엔드는 SDK 지연 import라 여기서 생성하지 않음
     with pytest.raises(NotImplementedError):  # 도구 요청은 claude_cli 전용(조용히 무시하지 않음)
-        AnthropicLLM.complete(object(), agent="q", system="s", messages=[], schema=Plan, tools=["WebSearch"])
+        AnthropicLLM.complete(object(), agent="q", system="s", messages=[], schema=PlannerResult, tools=["WebSearch"])
 
 
 # ---------------- 근거 리서치 에이전트: 웹 검색·열기 도구 ----------------
 def test_web_searcher_opens_web_tools():
     """Web Searcher 가 `--tools ""` 로 되돌아가지 않도록 WebSearch·WebFetch 를 실제로 연다."""
     from agents.llm import ClaudeCodeLLM
+    from agents.schemas import PlannerResult
     from agents.web_searcher import WebSearcherAgent
 
-    plan = Plan.model_validate({"priority_targets": [
-        {"file": "re2o.html", "goal": "공식 채널·논문 근거로 시술 안내 보강", "allowed_fact_ids": [],
-         "strategy_type": "content"}]})
+    diagnosis = PlannerResult(cause_type="content_gap", diagnosis_summary="근거 문장 부족", gaps=["다운타임 안내 없음"],
+                              required_evidence=["리투오 다운타임 논문 근거"], goal="공식 채널·논문 근거로 시술 안내 보강")
     llm = MockLLM({"web_searcher": {"evidences": [{
         "fact_id": "E001", "type": "treatment", "key": "official_youtube", "value": "리투오 시술 설명 영상",
         "source": "https://www.youtube.com/@Re2OBBA", "source_quote": "리투오 시술 과정을 설명합니다",
         "source_kind": "official_youtube"}]}})
     target = {"keyword": "re2o", "category": "부작용·주의사항", "target_question": "리투오 붓기는 언제 빠져?"}
-    out = WebSearcherAgent(llm).run(plan, target, "마이디피부과 신사점",
+    out = WebSearcherAgent(llm).run(diagnosis, target, "마이디피부과 신사점",
                                     cited_pages=[{"url": "https://pubmed.ncbi.nlm.nih.gov/12345/"}])
     assert out[0]["fact_id"] == "E001" and out[0]["source_kind"] == "official_youtube"
+    # geo_index(구조·색인) 진단만이면 근거 수집을 하지 않는다
+    assert WebSearcherAgent(llm).run(PlannerResult(cause_type="geo_index", diagnosis_summary="s"), target,
+                                     "마이디피부과 신사점") == []
 
     call = llm.calls_for("web_searcher")[0]
     assert call["tools"] == ["WebSearch", "WebFetch"]  # llm.complete(tools=...) 로 그대로 전달
     payload = json.loads(call["messages"][0]["content"])
     assert payload["cited_pages"][0]["url"].endswith("/12345/") and payload["target"]["target_question"].startswith("리투오")
+    assert payload["goal"].startswith("공식 채널") and payload["required_evidence"] == ["리투오 다운타임 논문 근거"]
 
     # 실제 CLI 명령에도 두 도구가 열리고(비대화 모드 승인 없이) 스트림 집계 경로를 쓴다
     cmd = ClaudeCodeLLM().build_command(call["system"], WebSearcherAgent.tools)
@@ -1971,12 +1986,15 @@ def _weekly_config(tmp_path):
     return cfg
 
 
-def _weekly_llm(targets, gate=None, patch=None, diagnosis=None, extra=None):
-    """4단계 에이전트별 고정 응답: planner → editor_html/editor_content → verifier."""
+def _weekly_llm(cause="geo_index", gate=None, patch=None, diagnosis=None, extra=None, goal=None):
+    """4단계 에이전트별 고정 응답: planner(순수 진단) → editor_html/editor_content → verifier."""
+    diag = diagnosis or {"cause_type": cause,
+                         "diagnosis_summary": "가격 안내 표·FAQ가 없어 인용되지 않음",
+                         "gaps": ["가격 안내 표 없음", "FAQ 없음"],
+                         "required_evidence": (["리투오 가격 안내 근거"] if cause == "content_gap" else []),
+                         "goal": goal or "가격 안내 표·FAQ로 인용 근거 보강"}
     return MockLLM({
-        "planner": {"diagnosis": diagnosis or {"cause_type": "geo_index",
-                                               "diagnosis_summary": "가격 안내 표·FAQ가 없어 인용되지 않음"},
-                    "plan": {"priority_targets": targets}},
+        "planner": diag,
         "editor_html": patch or _patch("진료시간 평일 10:00 - 19:00"),
         "editor_content": patch or _patch("진료시간 평일 10:00 - 19:00"),
         "verifier": gate or {"decision": "PASS", "violations": []},
@@ -1984,12 +2002,9 @@ def _weekly_llm(targets, gate=None, patch=None, diagnosis=None, extra=None):
     })
 
 
-HTML_TARGET = {"file": "index.html", "goal": "가격 안내 표·FAQ로 인용 근거 보강",
-               "allowed_fact_ids": ["F001"], "strategy_type": "html"}
 
-
-def test_only_selected_category_page_is_read_and_no_web_search_for_html(tmp_path, capsys):
-    """Step 0 은 이번 주 공략 카테고리 1곳의 1등 페이지 1건만 읽고, html 수정이면 웹 검색은 건너뛴다."""
+def test_only_selected_category_page_is_read_and_no_web_search_for_geo_index(tmp_path, capsys):
+    """Step 0 은 이번 주 공략 카테고리 1곳의 1등 페이지 1건만 읽고, geo_index(구조) 진단이면 웹 검색은 건너뛴다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
     fetched: list[str] = []
 
@@ -1997,7 +2012,7 @@ def test_only_selected_category_page_is_read_and_no_web_search_for_html(tmp_path
         fetched.append(url)
         return COMPETITOR_HTML.encode("utf-8"), "utf-8"
 
-    llm = _weekly_llm([HTML_TARGET])
+    llm = _weekly_llm()
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS), page_fetcher=fetcher)
     r = pipe.weekly_cycle([])
@@ -2010,51 +2025,57 @@ def test_only_selected_category_page_is_read_and_no_web_search_for_html(tmp_path
     assert r["competitor_page"]["url"] == PRICING_URL and r["competitor_page"]["label"] == "re2o / 가격·비용"
     assert not any(u in fetched for u in (SIDE_EFFECT_URL, INFO_URL))
 
-    # 플래너: 5종 입력 — 공략 카테고리(지표 포함)·1등 페이지 1건·우리 페이지·지난 사이클·수정 가능 파일·팩트·감사
+    # 플래너: 5종 입력 — 공략 대상(원인 유형 포함)·1등 페이지 1건·우리 페이지·지난 사이클·팩트·감사
     plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
     assert set(plan_call) == {"target", "competitor_page", "own_pages", "previous_cycle",
-                              "editable_pages", "brand_facts", "audit_findings"}
+                              "brand_facts", "audit_findings"}
     assert "summary" not in plan_call          # 성적표 전량은 중복 입력이라 LLM에 넘기지 않는다
     assert plan_call["target"]["category"] == "가격·비용"
     assert (plan_call["target"]["n"], plan_call["target"]["citation_rate"]) == (8, 0.0)  # 지표는 target에만
+    assert plan_call["target"]["cause_type"] == "geo_index"        # 인용률 0% → Python 이 정한다
     page = plan_call["competitor_page"]
     assert page["url"] == PRICING_URL and "부위와 횟수에 따라 상담 후 안내" in page["text"]   # 본문 30,000자까지
     assert [h["text"] for h in page["headings"]][:2] == ["리투오(Re2O) 가격 안내", "리투오 가격은 얼마인가요?"]
-    assert plan_call["editable_pages"] == ["index.html"] and plan_call["brand_facts"][0]["fact_id"] == "F001"
+    assert "editable_pages" not in plan_call          # 파일 선택은 에디터 몫이다
+    assert plan_call["brand_facts"][0]["fact_id"] == "F001"
 
     # 에디터(html): 1등 페이지의 실제 구조(소제목·표·FAQ·본문)를 직접 받는다
     strat = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
     assert strat["competitor_page"]["url"] == PRICING_URL
     assert strat["competitor_page"]["blocks"]["tables"][0]["caption"] == "리투오 가격표"
     assert "리투오는 아픈가요?" in strat["competitor_page"]["blocks"]["faq"]["questions"]
+    assert strat["diagnosis"]["cause_type"] == "geo_index" and strat["diagnosis"]["gaps"]
+    # 에디터도 같은 공략 대상(지표 한 벌 + Python 이 정한 cause_type)을 본다
+    assert strat["target"]["cause_type"] == "geo_index" and strat["target"]["metrics_scope"] == "category"
 
-    # html 모드뿐이면 웹 서처(외부 근거 검색)는 건너뛴다 — 시간·구독 사용량 절약
+    # geo_index(구조·색인) 진단만이면 웹 서처(외부 근거 검색)는 건너뛴다 — 시간·구독 사용량 절약
     assert r["web_search_skipped"] is True and llm.calls_for("web_searcher") == [] and r["evidence"] == []
-    assert "html 모드 전용 → 웹 검색 생략" in capsys.readouterr().out
+    assert "geo_index(구조·태그) 수정 → 웹 검색 생략" in capsys.readouterr().out
 
 
-def test_planner_prompt_lists_five_inputs_without_scorecard():
-    """planner.md 입력은 5종이고 성적표(`summary`)는 빠졌으며, 원인 진단은 질문→경쟁 페이지→격차 3단계다."""
+def test_planner_prompt_is_pure_diagnosis_with_five_inputs():
+    """planner.md: 입력 5종은 짧은 불릿이고, 파일·전략 선택과 `strategy_type` 은 없으며 cause_type 은 그대로 쓴다."""
     text = (ROOT / "agents" / "prompts" / "planner.md").read_text(encoding="utf-8")
     head = text.split("## 작업")[0]
-    assert "## 입력 (이 5종만 본다)" in head and "`summary`" not in head
+    assert "## 입력 (5종)" in head and "`summary`" not in head
     numbered = [ln for ln in head.splitlines() if ln[:2] in {"1)", "2)", "3)", "4)", "5)", "6)"}]
     assert [ln.split("`")[1] for ln in numbered] == ["target", "competitor_page", "own_pages",
-                                                      "previous_cycle", "editable_pages"]
-    # target 지표는 한 벌만 — 중복 `target_question_stats` 언급이 없고 질문/카테고리 기준을 밝힌다
-    assert "target_question_stats" not in head and "한 벌만" in head
-    assert "`target_question`이 있으면 그 세 키가 **그 질문**의 성적" in head
-    diag = text.split("### 1. 원인 진단")[1].split("### 2.")[0]
-    assert "1) **질문이 묻는 핵심 정보 파악**" in diag
-    assert "2) **경쟁 페이지의 충족 방식 확인**" in diag
-    assert "3) **우리 페이지 격차 진단**" in diag and "`diagnosis_summary`" in diag and "`cause_type`" in diag
+                                                      "previous_cycle", "brand_facts"]
+    assert "`cause_type`" in head and "metrics_scope" in head
+    # 순수 진단: 파일·담당 유형을 고르지 않고, 출력은 진단 5필드뿐
+    assert "strategy_type" not in text and "editable_pages" not in text
+    assert '{"cause_type": "geo_index" | "content_gap", "diagnosis_summary": str, "gaps": [str],' in text
+    assert '"required_evidence": [str], "goal": str}' in text
+    body = text.split("### 1. 원인 진단")[1]
+    assert "다시 판정하거나 뒤집지 말고" in body          # Python 이 정한 cause_type 을 되돌려 쓴다
+    assert "### 2. 격차" in text and "### 3. 필요한 외부 근거" in text and "### 4. 에디터 목표" in text
+    assert "`candidate_techniques`" not in text           # 기법 선택은 에디터 프롬프트 몫
 
 
 def test_weekly_report_has_four_agent_sections_and_gate_feedback(tmp_path):
     """보고서는 1) 성적표 2-1) 플래너 2-2) 1등 경쟁 페이지 2-3) 에디터 2-4) 검수 3) 배포 순서를 항상 지킨다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    llm = _weekly_llm([HTML_TARGET],
-                      gate=[{"decision": "FAIL", "violations": [
+    llm = _weekly_llm(gate=[{"decision": "FAIL", "violations": [
                                 {"file": "index.html", "claim": "가격 안내", "reason": "F001 값(10:00 - 19:00)과 불일치"}]},
                             {"decision": "PASS", "violations": []}],
                       patch=_patch("진료시간 평일 10:00 - 19:00"))
@@ -2065,7 +2086,9 @@ def test_weekly_report_has_four_agent_sections_and_gate_feedback(tmp_path):
     md = Path(r["report_path"]).read_text(encoding="utf-8")
 
     assert r["status"] == "published" and r["decision"] == "PASS" and r["rejections"] == 1
-    assert list(r["planner"]) == ["diagnosis", "plan"]                    # 플래너 출력 = 원인 진단 + 수정 목표
+    # 플래너 출력 = 순수 진단(파일·편집 전략 없음) — 수정 파일은 에디터가 고른다
+    assert set(r["planner"]) == {"cause_type", "diagnosis_summary", "gaps", "required_evidence", "goal"}
+    assert r["target_file"] == "index.html"
     # 1) 성적표 — 키워드/카테고리/테스트 횟수/인용률/추천률
     assert "## 1. 현재 성적표" in md
     assert "| 키워드 | 카테고리 | 테스트 횟수 | 인용률 | 추천률 | 이번 주 |" in md
@@ -2075,18 +2098,20 @@ def test_weekly_report_has_four_agent_sections_and_gate_feedback(tmp_path):
     plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
     assert "summary" not in plan_call
     assert all(f"| {s['keyword']} | {s['category']} | {s['n']} |" in md for s in WEEKLY_SUMMARY)
-    # 2-1) 플래너 — 원인 진단·수정 목표
-    assert "### 2-1. 플래너 (원인 진단 · 수정 목표)" in md and "**공략 카테고리**: `re2o / 가격·비용`" in md
+    # 2-1) 플래너 — 원인 진단·격차·에디터 지시
+    assert "### 2-1. 플래너 (원인 진단)" in md and "**공략 카테고리**: `re2o / 가격·비용`" in md
     assert "**이유**:" in md and "테스트 8회" in md
-    assert "**진단 원인**: 검색·인용 노출 부족" in md and "**진단 내용**: 가격 안내 표·FAQ가 없어" in md
-    assert "**수정 목표**: `index.html` · 구조·태그 보강(`html`)" in md
+    assert "**진단 원인**: 검색·인용 노출 부족 (`geo_index`)" in md and "**진단 내용**: 가격 안내 표·FAQ가 없어" in md
+    assert "- **부족한 것(격차)**: 가격 안내 표 없음 · FAQ 없음" in md
+    assert "- **에디터 지시**: 가격 안내 표·FAQ로 인용 근거 보강" in md
     # 2-2) 1등 경쟁 페이지 — 제목·URL·구조
     assert "### 2-2. 분석한 1등 경쟁 페이지" in md
     assert "A피부과 리투오 가격 안내" in md and PRICING_URL in md
     assert "인용형 카테고리 · 가장 많이 인용된 1등 페이지" in md
     assert "소제목 3 · 표 1 · FAQ 1 · 본문" in md
-    # 2-3) 에디터 — 담당·파일·웹 서처 생략·패치 근거
-    assert "### 2-3. 에디터 (수정 내역)" in md and "**담당**: 구조·태그 보강(`html`)" in md and "`index.html`" in md
+    # 2-3) 에디터 — 고른 파일·원인 유형·웹 서처 생략·패치 근거
+    assert "### 2-3. 에디터 (수정 내역)" in md
+    assert "**수정 파일**: `index.html` · HTML·스키마 구조 보강 (`geo_index`)" in md
     assert "**웹 서처**: 생략" in md and "이미지 텍스트를 alt로 제공" in md
     # 2-4) 검수 — 판정과 실제 반려 사유
     assert "### 2-4. 검수 (Verifier)" in md and "**판정**: 통과 (PASS) · 반려 1회" in md
@@ -2109,7 +2134,7 @@ def test_missing_competitor_url_is_recorded_without_fallback(tmp_path):
                 {"keyword": "re2o", "category": "정보 탐색", "top_competitors": [],
                  "top_source_urls": [{"url": INFO_URL, "title": "C피부과 리투오 정보", "count": 2}]}]
     fetched: list[str] = []
-    llm = _weekly_llm([HTML_TARGET])
+    llm = _weekly_llm()
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (summary, patterns),
                        page_fetcher=lambda url, timeout=6: fetched.append(url) or (COMPETITOR_HTML.encode(), "utf-8"))
@@ -2124,27 +2149,35 @@ def test_missing_competitor_url_is_recorded_without_fallback(tmp_path):
     assert "**경쟁 페이지 없음**:" in md and "다른 카테고리 페이지로 대체하지 않고" in md
 
 
-def test_web_searcher_runs_only_when_a_content_target_exists(tmp_path, capsys):
-    """content 모드 대상이 하나라도 있으면 웹 서처가 근거를 모으고, E 팩트가 허용 목록에 붙는다."""
+def test_web_searcher_runs_only_when_the_diagnosis_is_content_gap(tmp_path, capsys):
+    """`cause_type == content_gap` 이면 웹 서처가 근거를 모으고 E 팩트가 에디터에 붙는다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    llm = _weekly_llm([{"file": "index.html", "goal": "공식 채널 근거로 시술 설명 보강",
-                        "allowed_fact_ids": ["F001"], "strategy_type": "content"}],
+    # 인용은 되는데(20%) 추천으로 이어지지 않는 카테고리 → Python 이 content_gap 으로 진단
+    summary = [{"keyword": "re2o", "category": "가격·비용", "n": 8, "citation_rate": 0.2,
+                "recommendation_rate": 0.0, "mention_rate": 0.1},
+               {"keyword": "re2o", "category": "정보 탐색", "n": 2, "citation_rate": 0.5,
+                "recommendation_rate": 0.5, "mention_rate": 1.0}]
+    llm = _weekly_llm(cause="content_gap", goal="공식 채널 근거로 시술 설명 보강",
                       extra={"web_searcher": {"evidences": [{
                           "fact_id": "E001", "type": "treatment", "key": "official_youtube",
                           "value": "리투오 시술 설명 영상", "source": "https://www.youtube.com/@Re2OBBA",
                           "source_quote": "리투오 시술 과정을 설명합니다", "source_kind": "official_youtube"}]}})
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
-                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                       summary_provider=lambda: (summary, WEEKLY_PATTERNS),
                        page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
     r = pipe.weekly_cycle([])
 
+    assert r["planner"]["cause_type"] == "content_gap"      # 인용 20%인 카테고리 → 내용·근거 문제
     assert r["web_search_skipped"] is False and len(llm.calls_for("web_searcher")) == 1
     assert [e["fact_id"] for e in r["evidence"]] == ["E001"]
-    assert "html 모드 전용 → 웹 검색 생략" not in capsys.readouterr().out
+    assert "geo_index(구조·태그) 수정 → 웹 검색 생략" not in capsys.readouterr().out
+    # 웹 서처는 파일이 아니라 진단(goal·required_evidence)을 받는다
+    web = json.loads(llm.calls_for("web_searcher")[0]["messages"][0]["content"])
+    assert web["goal"] == "공식 채널 근거로 시술 설명 보강" and "priority_targets" not in web
     strat = json.loads(llm.calls_for("editor_content")[0]["messages"][0]["content"])
-    assert {f["fact_id"] for f in strat["brand_facts"]} >= {"F001", "E001"}   # E 팩트가 content 대상에 붙는다
+    assert {f["fact_id"] for f in strat["brand_facts"]} >= {"F001", "E001"}   # E 팩트가 에디터 facts 에 붙는다
     assert strat["competitor_page"]["url"] == PRICING_URL
-    assert llm.calls_for("editor_html") == []                                 # content 대상뿐이면 html 에디터는 안 부른다
+    assert llm.calls_for("editor_html") == []           # cause_type 이 content_gap 이면 html 에디터는 안 부른다
     md = Path(r["report_path"]).read_text(encoding="utf-8")
     assert "**웹 서처**: 외부 근거 1건 수집(E001)" in md
 
@@ -2159,20 +2192,18 @@ def test_previous_cycle_feedback_is_passed_and_cools_the_same_category(tmp_path)
                                               "citation_rate": 0.0, "recommendation_rate": 0.0},
             "scorecard": [{"keyword": "re2o", "category": "가격·비용", "n": 8, "citation_rate": 0.0,
                            "recommendation_rate": 0.0}],
-            "planner": {"diagnosis": {"cause_type": "geo_index", "diagnosis_summary": "s"},
-                        "plan": {"priority_targets": [{"file": "index.html", "goal": "g", "allowed_fact_ids": [],
-                                                       "strategy_type": "html"}]}},
+            "planner": {"cause_type": "geo_index", "diagnosis_summary": "s", "gaps": [], "goal": "g"},
+            "target_file": "index.html",
             "decision": "PASS", "rejections": 0}
     (traces / "cycle_20261124_030000.json").write_text(json.dumps(prev, ensure_ascii=False), encoding="utf-8")
 
     # 단위: 지난 사이클 요약 (이번 주 테스트에서 그 카테고리는 여전히 0%·0%)
     past = previous_cycle_result(traces, WEEKLY_SUMMARY, now=datetime(2026, 12, 1, 3, 0, tzinfo=KST))
-    assert past["effect"] == "flat" and past["strategy_type"] == "html" and past["files"] == ["index.html"]
+    assert past["effect"] == "flat" and past["cause_type"] == "geo_index" and past["files"] == ["index.html"]
     assert past["days_ago"] == 7 and past["before"]["citation_rate"] == 0.0
-    assert "변화 없음" in past["summary"] and "다른 모드" in past["summary"]
+    assert "변화 없음" in past["summary"] and "원인 유형(cause_type)을 뒤집어" in past["summary"]
 
-    llm = _weekly_llm([{"file": "index.html", "goal": "주의사항 섹션·FAQ 보강",
-                        "allowed_fact_ids": ["F001"], "strategy_type": "html"}])
+    llm = _weekly_llm(goal="주의사항 섹션·FAQ 보강")
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
                        page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
@@ -2185,7 +2216,7 @@ def test_previous_cycle_feedback_is_passed_and_cools_the_same_category(tmp_path)
     assert r["previous_cycle"]["effect"] == "flat"
 
     plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
-    assert plan_call["previous_cycle"]["strategy_type"] == "html"       # 플래너가 지난 모드·파일·효과를 본다
+    assert plan_call["previous_cycle"]["cause_type"] == "geo_index"   # 플래너가 지난 원인 유형·파일·효과를 본다
     assert plan_call["previous_cycle"]["effect"] == "flat"
     md = Path(r["report_path"]).read_text(encoding="utf-8")
     assert "**지난주 변경 효과(닫힌 피드백)**:" in md and "변화 없음" in md
@@ -2255,7 +2286,7 @@ QSTATS = [
 
 
 def test_target_question_selection_rules():
-    """공략 카테고리가 정해지면 그 안에서 가장 약한 질문 1개를 붙인다 — 인용률 → 추천률 → 테스트 많은 순."""
+    """공략 카테고리가 정해지면 그 안에서 가장 약한 질문 1개를 붙이고, 질문 성적이 없으면 질문 목록의 첫 질문을 쓴다."""
     from agents.planner import select_target_segment
 
     summary = [{"keyword": "re2o", "category": "가격·비용", "n": 12, "citation_rate": 0.0,
@@ -2268,43 +2299,87 @@ def test_target_question_selection_rules():
     other = [q for q in QSTATS if q["category"] == "정보 탐색"]
     t2 = select_target_segment(summary, question_stats=other)
     assert "target_question" not in t2
-    # 질문 통계가 없으면 기존과 같이 카테고리 단위로 동작(호환)
-    t3 = select_target_segment(summary)
-    assert "target_question" not in t3 and "target_question_stats" not in t3
+
+    # 질문별 성적이 아예 없으면 queries.json 의 그 (키워드, 카테고리) 첫 질문을 공략 질문으로 쓴다 — 질문 1개 원칙
+    queries = [{"brand": "리주비놀", "keyword": "re2o", "categories": [
+        {"name": "가격·비용", "queries": [{"main": "리투오 가격은 얼마인가요?", "followups": []},
+                                          {"main": "리투오 할인 있나요?", "followups": []}]},
+        {"name": "정보 탐색", "queries": [{"main": "리투오가 뭐야?", "followups": []}]}]}]
+    t3 = select_target_segment(summary, brand="리주비놀", queries=queries)
+    assert t3["target_question"] == "리투오 가격은 얼마인가요?"     # 목록 첫 질문
+    assert "target_question_stats" not in t3 and "질문별 성적은 아직 없어" in t3["rationale"]
+    assert "리투오 가격은 얼마인가요?" in t3["goal"]
+    # 질문 목록에도 없는 카테고리(사실 정합성)만 질문이 비다
+    t4 = select_target_segment(summary, brand="리주비놀", queries=queries,
+                               audit_findings=[{"check": "site_fact_mismatch", "file": "index.html",
+                                                "detail": "hours.friday → 정본 수정"}])
+    assert t4["category"].startswith("사실 정합성") and "target_question" not in t4
+
+
+def test_cause_type_is_decided_in_python():
+    """원인 유형은 Python 이 정한다 — 인용률 0%=geo_index, 인용됨=content_gap, 지난 사이클 flat/down=뒤집기, 사실 정정=content_gap."""
+    from agents.planner import cause_type_of, planner_target
+
+    zero = {"keyword": "re2o", "category": "가격·비용", "n": 8, "citation_rate": 0.0, "recommendation_rate": 0.0,
+            "target_question": "리투오 가격은 얼마인가요?"}
+    assert cause_type_of(zero) == "geo_index"
+    assert cause_type_of({**zero, "citation_rate": 0.5}) == "content_gap"
+
+    # 같은 대상이 효과 없음/하락이었으면 원인 유형을 뒤집는다(같은 원인 반복 금지)
+    flat = {"keyword": "re2o", "category": "가격·비용", "effect": "flat"}
+    assert cause_type_of(zero, flat) == "content_gap"
+    assert cause_type_of({**zero, "citation_rate": 0.5}, flat) == "geo_index"
+    assert cause_type_of({**zero, "citation_rate": 0.5}, {"keyword": "re2o", "category": "가격·비용", "effect": "up"}) \
+        == "content_gap"                                                   # 상승은 그대로 이어간다
+    # 다른 대상의 지난 사이클은 뒤집지 않는다
+    assert cause_type_of(zero, {"keyword": "re2o", "category": "부작용·주의사항", "effect": "down"}) == "geo_index"
+    # 정본과 다른 사실 표기는 내용 정정 — 인용률 0%여도 content_gap 으로 고정한다
+    fact = {"keyword": "리주비놀", "category": "사실 정합성(hours.friday)", "citation_rate": 0.0, "n": 0}
+    audit = [{"check": "site_fact_mismatch", "file": "index.html", "detail": "hours.friday → 정본 수정"}]
+    assert cause_type_of(fact, None, audit) == "content_gap"
+    assert cause_type_of(fact, {"keyword": "리주비놀", "category": "사실 정합성(hours.friday)", "effect": "flat"},
+                         audit) == "content_gap"
+
+    # planner_target: 지표 한 벌(질문 성적 우선) + metrics_scope + cause_type
+    sent = planner_target({**zero, "target_question_stats": {"n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}})
+    assert (sent["n"], sent["citation_rate"]) == (4, 0.0) and sent["metrics_scope"] == "question"
+    assert sent["cause_type"] == "geo_index" and "target_question_stats" not in sent
+    cat_only = planner_target({k: v for k, v in zero.items() if k != "target_question_stats"})
+    assert (cat_only["n"], cat_only["citation_rate"]) == (8, 0.0) and cat_only["metrics_scope"] == "category"
+    assert cat_only["target_question"] == "리투오 가격은 얼마인가요?"      # 공략 질문은 그래도 하나다
 
 
 def test_planner_payload_keeps_single_set_of_metrics():
-    """플래너 LLM 입력의 `target` 은 지표를 한 벌만 담는다 — 질문이 있으면 그 질문 성적, 중복 dict 는 없다."""
+    """플래너 LLM 입력의 `target` 은 지표를 한 벌만 담고, 원인 유형은 Python 이 정해 넣는다."""
     from agents.planner import PlannerAgent
 
-    llm = MockLLM({"planner": {"diagnosis": {"cause_type": "geo_index", "diagnosis_summary": "s"},
-                               "plan": {"priority_targets": [{"file": "index.html", "goal": "g",
-                                                              "allowed_fact_ids": [], "strategy_type": "html"}]}}})
+    llm = MockLLM({"planner": {"cause_type": "geo_index", "diagnosis_summary": "s", "gaps": ["표 없음"],
+                               "required_evidence": [], "goal": "g"}})
     target = {"keyword": "re2o", "category": "가격·비용", "n": 12, "citation_rate": 0.25,
               "recommendation_rate": 0.1, "intent": "most_cited", "rationale": "r", "goal": "g",
               "target_question": "리투오 가격 얼마인가요?",
               "target_question_stats": {"n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}}
-    PlannerAgent(llm).run(target=target, site_profile=PROFILE, brand_facts=FACTS)
+    PlannerAgent(llm).run(target=target, brand_facts=FACTS)
     sent = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])["target"]
 
     assert "target_question_stats" not in sent                      # 중복 성적표는 LLM 에 넘기지 않는다
     assert (sent["n"], sent["citation_rate"], sent["recommendation_rate"]) == (4, 0.0, 0.0)  # 질문 성적 한 벌
     assert sent["target_question"] == "리투오 가격 얼마인가요?" and sent["category"] == "가격·비용"
+    assert sent["metrics_scope"] == "question" and sent["cause_type"] == "geo_index"  # 질문 인용률 0%
     assert (target["n"], target["target_question_stats"]["n"]) == (12, 4)  # 원본(보고서·대시보드용)은 그대로
 
-    # 공략 질문이 없으면 카테고리 성적 한 벌만 남는다
+    # 질문 단위 표본이 없으면 카테고리 성적 한 벌만 남기고 그것을 `category` 로 밝힌다
     cat_only = {k: v for k, v in target.items() if not k.startswith("target_question")}
-    PlannerAgent(llm).run(target=cat_only, site_profile=PROFILE, brand_facts=FACTS)
+    PlannerAgent(llm).run(target=cat_only, brand_facts=FACTS)
     sent2 = json.loads(llm.calls_for("planner")[-1]["messages"][0]["content"])["target"]
     assert (sent2["n"], sent2["citation_rate"], sent2["recommendation_rate"]) == (12, 0.25, 0.1)
-    assert "target_question" not in sent2 and "target_question_stats" not in sent2
+    assert sent2["metrics_scope"] == "category" and sent2["cause_type"] == "content_gap"   # 인용률 25%
 
 
 def test_target_question_reaches_planner_editor_and_report(tmp_path):
-    """공략 질문은 Step 0 → 플래너 → 에디터(html·content) → 주간 보고서 2-1까지 그대로 전달된다."""
+    """공략 질문은 Step 0 → 플래너 → 에디터 → 주간 보고서 2-1까지 그대로 전달된다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    llm = _weekly_llm([{"file": "index.html", "goal": "리투오 가격 질문에 답하는 표·FAQ 보강",
-                        "allowed_fact_ids": ["F001"], "strategy_type": "html"}])
+    llm = _weekly_llm(goal="리투오 가격 질문에 답하는 표·FAQ 보강")
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
                        question_provider=lambda: QSTATS,
@@ -2319,49 +2394,66 @@ def test_target_question_reaches_planner_editor_and_report(tmp_path):
     assert "target_question_stats" not in plan_call["target"]
     assert (plan_call["target"]["n"], plan_call["target"]["citation_rate"],
             plan_call["target"]["recommendation_rate"]) == (4, 0.0, 0.0)   # 카테고리(8회)가 아니라 질문 성적
-    # 에디터(html): 같은 target 이 들어가 패치가 그 질문을 정조준한다
+    # 에디터: 같은 target 이 들어가 패치가 그 질문을 정조준한다(지표는 질문 성적)
     strat = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
     assert strat["target"]["target_question"] == "리투오 가격 얼마인가요?"
+    assert strat["target"]["metrics_scope"] == "question" and strat["target"]["n"] == 4
     # 보고서 2-1: 공략 질문과 그 수치
     md = Path(r["report_path"]).read_text(encoding="utf-8")
     assert "- **공략 질문**: 리투오 가격 얼마인가요? (인용 0.0%, 추천 0.0%, 테스트 4회)" in md
 
 
-def test_planner_keeps_only_one_editable_file(tmp_path):
-    """플래너가 여러 파일·보호 파일·conflict 팩트를 내도 코드가 1개 수정 가능 파일로 정리한다."""
+def test_editor_picks_one_file_from_editable_pages(tmp_path):
+    """에디터가 고른 `target_file` 을 editable_pages 로 검증한다 — 후보 밖이면 패치의 파일로 되돌리고 1개만 남긴다."""
+    from agents.editor import pick_target_file
+    from agents.schemas import EditorResult
+
+    p = {"file": "index.html", "diff": _diff("x"), "cited_fact_ids": ["F001"], "rationale": "r"}
+    other = {**p, "file": "about.html"}
+    # 1) 후보 밖 target_file → 패치에 적힌 후보 파일로 대체
+    res = pick_target_file(EditorResult.model_validate({"target_file": "CNAME", "patches": [other]}),
+                           ["index.html", "about.html"])
+    assert res.target_file == "about.html" and [x.file for x in res.patches] == ["about.html"]
+    # 2) 정상 선택은 그대로 두되 파일 1개만 남긴다(한 주 파일 1개 원칙)
+    res = pick_target_file(EditorResult.model_validate({"target_file": "./index.html", "patches": [p, other]}),
+                           ["index.html", "about.html"])
+    assert res.target_file == "index.html" and [x.file for x in res.patches] == ["index.html"]
+    # 3) 후보 안에 아무 파일도 없으면 비운다 → 파이프라인이 no_plan
+    res = pick_target_file(EditorResult.model_validate({"target_file": "privacy.html", "patches": [other]}),
+                           ["index.html"])
+    assert res.target_file == "" and res.patches == []
+
+    # 에디터에게는 후보 파일 이름과 그 내용만 넘어간다(플래너처럼 파일을 지정받지 않는다)
     from agents.schemas import PlannerResult
 
-    res = PlannerResult.model_validate({
-        "diagnosis": {"cause_type": "geo_index", "diagnosis_summary": "s"},
-        "plan": {"priority_targets": [
-            {"file": "index.html", "goal": "g1", "allowed_fact_ids": ["F001", "F002"], "strategy_type": "html"},
-            {"file": "about.html", "goal": "g2", "allowed_fact_ids": [], "strategy_type": "html"}]}})
-    assert len(res.plan.priority_targets) == 1  # 파일 1개 원칙
-
-    cfg = _weekly_config(tmp_path)
-    llm = _weekly_llm([{"file": "./index.html", "goal": "g1", "allowed_fact_ids": ["F001", "F002"],
-                        "strategy_type": "html"},
-                       {"file": "CNAME", "goal": "보호 파일", "allowed_fact_ids": []}])
-    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(),
-                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
-                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
-    summer, pats = WEEKLY_SUMMARY, WEEKLY_PATTERNS
-    r = pipe.weekly_cycle([])
-    targets = r["planner"]["plan"]["priority_targets"]
-    assert targets == [{"file": "index.html", "goal": "g1", "allowed_fact_ids": ["F001"], "strategy_type": "html"}]
+    llm = MockLLM({"editor_html": _patch("진료시간 평일 10:00 - 19:00", file="about.html")})
+    diag = PlannerResult(cause_type="geo_index", diagnosis_summary="s", gaps=["표 없음"], goal="g")
+    out = EditorAgent(llm).run(diagnosis=diag, editable_pages=["index.html", "about.html"],
+                               files={"index.html": INDEX, "about.html": "<html></html>"},
+                               brand_facts=FACTS, edit_rules=DEFAULT_EDIT_RULES,
+                               target={"keyword": "re2o", "category": "가격·비용", "intent": "most_cited"})
+    call = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
+    assert call["editable_pages"] == ["index.html", "about.html"] and set(call["files"]) == {"index.html", "about.html"}
+    assert call["diagnosis"]["cause_type"] == "geo_index" and "plan" not in call
+    assert out.target_file == "about.html" and [p.file for p in out.patches] == ["about.html"]
 
 
-def test_weekly_cycle_reports_no_plan_when_file_is_not_editable(tmp_path):
-    """플래너가 수정 불가 파일만 골라 오면 배포 없이 no_plan 으로 끝난다(기록·보고서는 남긴다)."""
+def test_weekly_cycle_reports_no_plan_when_the_editor_picks_no_editable_file(tmp_path):
+    """에디터가 후보 밖 파일만 골라 오면 배포 없이 no_plan 으로 끝난다(기록·보고서는 남긴다)."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    llm = _weekly_llm([{"file": "about.html", "goal": "수정 불가", "allowed_fact_ids": [],
-                        "strategy_type": "html"}])
+    llm = _weekly_llm(patch=_patch("진료시간 평일 10:00 - 19:00", file="about.html"))  # 후보는 index.html 뿐
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
                        page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
     r = pipe.weekly_cycle([])
-    assert r["status"] == "no_plan" and r["planner"]["plan"]["priority_targets"] == []
-    assert Path(r["report_path"]).exists() and llm.calls_for("editor_html") == []
+    assert r["status"] == "no_plan" and r["target_file"] == "" and r["publish"] is None
+    assert len(llm.calls_for("editor_html")) == 3          # 반려 피드백을 주고 다시 물었지만 고르지 못함(재시도 상한)
+    assert r["attempts"][0]["gate"]["decision"] == "FAIL"
+    assert "수정할 파일을 고르지 못함" in r["attempts"][0]["gate"]["violations"][0]["reason"]
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert "- **진행 결과**: 수정 파일 선택 실패(미반영) · 반려" in md        # 검수 문구가 아니라 선택 실패로 적는다
+    assert "- 수정 대상 없음" in md and "- **사유**: 에디터가 수정 가능한 후보 파일" in md
+    assert "배포하지 않음(수정할 파일을 고르지 못해 편집 없음)" in md
 
 
 def test_previous_cycle_result_skips_unpublished_and_missing_target(tmp_path):
@@ -2391,13 +2483,13 @@ def test_previous_cycle_result_reads_old_trace_shape(tmp_path):
                                           "strategy_type": "content"}]}}
     (traces / "cycle_20261124_030000.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
     past = previous_cycle_result(traces, WEEKLY_SUMMARY, now=datetime(2026, 12, 1, 3, 0, tzinfo=KST))
-    assert past["strategy_type"] == "content" and past["files"] == ["index.html"] and past["effect"] == "flat"
+    assert past["cause_type"] == "geo_index" and past["files"] == ["index.html"] and past["effect"] == "flat"
 
 
 def test_weekly_report_dry_run_is_not_called_a_deploy(tmp_path):
     """dry_run 사이클의 보고서는 '배포 성공'이 아니라 '미리보기만 생성'으로 적는다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    llm = _weekly_llm([HTML_TARGET])
+    llm = _weekly_llm()
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(mode="dry_run"),
                        trace_dir=traces, summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
                        page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
@@ -2426,10 +2518,11 @@ def test_daily_sync_reads_new_and_old_cycle_traces(tmp_path):
         "status": "published", "decision": "PASS", "rejections": 1,
         "scorecard": [{"keyword": "re2o", "category": "부작용·주의사항", "n": 3, "citation_rate": 0.0,
                        "recommendation_rate": 0.0}],
-        "planner": {"diagnosis": {"cause_type": "content_gap", "diagnosis_summary": "s"},
-                    "plan": {"priority_targets": [{"file": "index.html", "goal": "NEW-GOAL",
-                                                   "allowed_fact_ids": [], "strategy_type": "html"}]}},
-        "attempts": [{"attempt": 1, "patches": {"patches": [{"file": "index.html", "rationale": "new"}]},
+        "planner": {"cause_type": "content_gap", "diagnosis_summary": "s", "gaps": ["표 없음"],
+                    "required_evidence": [], "goal": "NEW-GOAL"},
+        "target_file": "index.html",
+        "attempts": [{"attempt": 1, "target_file": "index.html",
+                      "patches": {"patches": [{"file": "index.html", "rationale": "new"}]},
                       "gate": {"decision": "PASS", "violations": []}}]}), encoding="utf-8")
     ctx = onboarding_context(cfg, data)
     latest = ctx["cycles"][0]
@@ -2438,39 +2531,42 @@ def test_daily_sync_reads_new_and_old_cycle_traces(tmp_path):
 
 
 # ---------------- 논문 기반 GEO 기법: Python 사전 필터링 + 적용 기록 (AgentGEO·AutoGEO·Globe) ----------------
-def test_select_candidate_techniques_by_strategy_intent_and_cooldown():
-    """기법 후보는 담당(html/content)·질문 유형(intent)으로 걸러 최대 3개만 주고, 효과 없던 기법은 쿨다운한다."""
+def test_select_candidate_techniques_by_cause_intent_and_cooldown():
+    """기법 후보는 원인 유형(geo_index/content_gap)·질문 유형(intent)으로 걸러 최대 3개만 주고, 효과 없던 기법은 쿨다운한다."""
     from agents.editor_techniques import TECHNIQUES, select_candidate_techniques
 
-    # html 담당: 인용형이면 원문에서 그대로 뽑아 쓸 수 있는 구조 기법이 먼저
-    cited = select_candidate_techniques("html", "most_cited")
+    # geo_index(구조·색인): 인용형이면 원문에서 그대로 뽑아 쓸 수 있는 구조 기법이 먼저
+    cited = select_candidate_techniques("geo_index", "most_cited")
     assert [t["id"] for t in cited] == ["data_serialization", "question_driven_hierarchy", "noise_isolation"]
     assert set(cited[0]) == {"id", "name", "when_to_use"}      # 에디터에게는 최소 필드만
     assert all("when_to_use" in t for t in cited)
-    # 담당이 섞이지 않는다
-    content_ids = {t["id"] for t in TECHNIQUES if t["strategy_type"] == "content"}
+    # 원인 유형이 섞이지 않는다
+    content_ids = {t["id"] for t in TECHNIQUES if t["cause_type"] == "content_gap"}
     assert not content_ids & {t["id"] for t in cited}
 
-    # content 담당: 인용형은 두괄식 직답이, 추천형은 병원 고유명사·판단 기준이 먼저
-    assert select_candidate_techniques("content", "most_cited")[0]["id"] == "bluf"
-    assert select_candidate_techniques("content", "most_recommended")[0]["id"] == "entity_injection"
-    assert len(select_candidate_techniques("content", "most_recommended")) == 3   # 최대 3개
-    assert select_candidate_techniques("content", None)[0]["id"] == "bluf"        # intent 없으면 정의 순서
+    # content_gap(내용·근거): 인용형은 두괄식 직답이, 추천형은 병원 고유명사·판단 기준이 먼저
+    assert select_candidate_techniques("content_gap", "most_cited")[0]["id"] == "bluf"
+    assert select_candidate_techniques("content_gap", "most_recommended")[0]["id"] == "entity_injection"
+    assert len(select_candidate_techniques("content_gap", "most_recommended")) == 3   # 최대 3개
+    assert select_candidate_techniques("content_gap", None)[0]["id"] == "bluf"        # intent 없으면 정의 순서
     assert select_candidate_techniques("css", "most_cited") == []
 
     # Globe 쿨다운: 효과 flat/down 이면 그때 쓴 기법은 후보에서 뺀다
-    cooled = select_candidate_techniques("html", "most_cited",
+    cooled = select_candidate_techniques("geo_index", "most_cited",
                                          {"effect": "flat", "applied_techniques": ["data_serialization"]})
     assert [t["id"] for t in cooled] == ["question_driven_hierarchy", "noise_isolation"]
     # 상승(up)·표본 없음(no_sample)은 쿨다운하지 않는다 — 잘 되는 각도는 이어간다
     for effect in ("up", "no_sample"):
-        keep = select_candidate_techniques("html", "most_cited",
+        keep = select_candidate_techniques("geo_index", "most_cited",
                                            {"effect": effect, "applied_techniques": ["data_serialization"]})
         assert [t["id"] for t in keep] == [t["id"] for t in cited]
     # 전부 빠져 0개가 되면 1순위 1개는 남긴다(그 주에도 최소 한 가지는 시도)
-    all_html = [t["id"] for t in TECHNIQUES if t["strategy_type"] == "html"]
-    fallback = select_candidate_techniques("html", "most_cited", {"effect": "down", "applied_techniques": all_html})
+    all_geo = [t["id"] for t in TECHNIQUES if t["cause_type"] == "geo_index"]
+    fallback = select_candidate_techniques("geo_index", "most_cited", {"effect": "down", "applied_techniques": all_geo})
     assert [t["id"] for t in fallback] == ["data_serialization"]
+    # 정의된 cause_type 은 둘뿐이다 — strategy_type 은 더 이상 없다
+    assert {t["cause_type"] for t in TECHNIQUES} == {"geo_index", "content_gap"}
+    assert all("strategy_type" not in t for t in TECHNIQUES)
 
 
 def test_applied_techniques_reach_editor_report_trace_and_next_week_cooldown(tmp_path):
@@ -2478,17 +2574,18 @@ def test_applied_techniques_reach_editor_report_trace_and_next_week_cooldown(tmp
     from agents.pipeline import previous_cycle_result
 
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    patch = {"patches": [{"file": "index.html", "diff": _diff("진료시간 평일 10:00 - 19:00"),
+    patch = {"target_file": "index.html",
+             "patches": [{"file": "index.html", "diff": _diff("진료시간 평일 10:00 - 19:00"),
                           "cited_fact_ids": ["F001"], "rationale": "진료시간을 caption·th 표로 직렬화",
                           "applied_techniques": ["data_serialization"]}]}
-    llm = _weekly_llm([HTML_TARGET], patch=patch)
+    llm = _weekly_llm(patch=patch)
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
                        page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
     r = pipe.weekly_cycle([])
 
     assert r["status"] == "published" and r["applied_techniques"] == ["data_serialization"]
-    # 에디터는 Python이 걸러 준 후보(html · 인용형) 안에서만 1~2개를 고른다
+    # 에디터는 Python이 걸러 준 후보(geo_index · 인용형) 안에서만 1~2개를 고른다
     strat = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
     assert [t["id"] for t in strat["candidate_techniques"]] == [
         "data_serialization", "question_driven_hierarchy", "noise_isolation"]
@@ -2505,7 +2602,7 @@ def test_applied_techniques_reach_editor_report_trace_and_next_week_cooldown(tmp
     past = previous_cycle_result(traces, WEEKLY_SUMMARY, now=datetime(2026, 12, 8, 3, 0, tzinfo=KST))
     assert past["effect"] == "flat" and past["applied_techniques"] == ["data_serialization"]
     assert "기법 data_serialization" in past["summary"]
-    llm2 = _weekly_llm([HTML_TARGET], patch=patch)
+    llm2 = _weekly_llm(patch=patch)
     pipe2 = GeoPipeline(llm=llm2, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                         summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
                         page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
@@ -2513,6 +2610,51 @@ def test_applied_techniques_reach_editor_report_trace_and_next_week_cooldown(tmp
     strat2 = json.loads(llm2.calls_for("editor_html")[0]["messages"][0]["content"])
     assert "data_serialization" not in [t["id"] for t in strat2["candidate_techniques"]]
     assert r2["previous_cycle"]["applied_techniques"] == ["data_serialization"]
+
+
+# ---------------- 에디터 후보 파일 순위 + 플래너 출력 검증 ----------------
+def test_editable_candidates_are_ranked_for_the_editor():
+    """에디터가 고를 후보는 수정 가능 파일에서 보호 파일을 뺀 뒤 focus_pages → 공략 대상 관련도 순 상위 4개다."""
+    from agents.planner_analysis import rank_editable_pages
+    from agents.prechecks import editable_files, is_editable
+
+    profile = {"focus_pages": ["b.html"], "editable_pages": ["a.html", "b.html", "c.html"],
+               "geo_files": ["llms.txt"], "doc_files": ["README.md"], "protected_files": ["CNAME"]}
+    assert editable_files(profile) == ["b.html", "a.html", "c.html", "llms.txt", "README.md"]  # focus 먼저·중복 없음
+    assert not is_editable("CNAME", profile)
+
+    contents = {"a.html": "리투오 가격 안내 " * 5, "b.html": "리투오 소개", "c.html": "가격은 상담 후",
+                "llms.txt": "# 리투오", "README.md": "설명"}
+    target = {"category": "가격·비용", "target_question": "리투오 가격은 얼마인가요?"}
+    ranked = rank_editable_pages(profile, contents, target)
+    assert len(ranked) == 4 and ranked[0] == "b.html"          # focus_pages 가 먼저
+    assert ranked[1] == "a.html"                               # 나머지는 관련도(가격 토큰 多) 순
+    assert rank_editable_pages(profile, contents, target, limit=2) == ["b.html", "a.html"]
+    # 공략 대상이 비면 프로필 순서를 지킨다(추측 없음)
+    assert rank_editable_pages(profile, contents, None)[:3] == ["b.html", "a.html", "c.html"]
+
+
+def test_planner_echoes_python_cause_type_and_drops_unneeded_evidence():
+    """플래너는 Python 의 cause_type 을 그대로 쓰고, reference 페이지·geo_index 면 required_evidence 를 비운다."""
+    from agents.planner import PlannerAgent
+
+    target = {"keyword": "re2o", "category": "가격·비용", "n": 6, "citation_rate": 0.3,
+              "recommendation_rate": 0.0, "target_question": "리투오 가격은 얼마인가요?"}
+    asked = {"cause_type": "geo_index", "diagnosis_summary": "s", "gaps": ["가격 표 없음"],
+             "required_evidence": ["리투오 가격 논문"], "goal": "g"}
+    llm = MockLLM({"planner": asked})
+    clinic = {"page_kind": "clinic", "url": PRICING_URL}
+    res = PlannerAgent(llm).run(target=target, competitor_page=clinic, brand_facts=FACTS)
+    assert res.cause_type == "content_gap"                    # LLM 이 다르게 써도 Python 값으로 고정
+    assert res.required_evidence == ["리투오 가격 논문"]        # content_gap + 병원 페이지 → 외부 근거 요청
+    # 이미 받아 둔 논문·기사(reference)가 경쟁 페이지면 그 본문이 근거라 외부 근거를 요청하지 않는다
+    res = PlannerAgent(llm).run(target=target, competitor_page={"page_kind": "reference", "url": PUBMED_URL},
+                                brand_facts=FACTS)
+    assert res.required_evidence == [] and res.gaps == ["가격 표 없음"]
+    # 인용률 0% → geo_index 이고 외부 근거는 필요 없다
+    zero = {**target, "citation_rate": 0.0}
+    res = PlannerAgent(llm).run(target=zero, competitor_page=clinic, brand_facts=FACTS)
+    assert res.cause_type == "geo_index" and res.required_evidence == []
 
 
 # ---------------- 질문별 1등 경쟁 페이지 · clinic/reference 분기 ----------------
@@ -2631,7 +2773,7 @@ def test_weekly_cycle_reads_the_question_level_page(tmp_path):
         fetched.append(url)
         return COMPETITOR_HTML.encode("utf-8"), "utf-8"
 
-    llm = _weekly_llm([HTML_TARGET])
+    llm = _weekly_llm()
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (summary, patterns), question_provider=lambda: qstats,
                        page_fetcher=fetcher)
@@ -2692,12 +2834,11 @@ PAPER_HTML = (
 def test_reference_page_is_passed_to_web_searcher_without_extra_search(tmp_path):
     """논문·기사(reference) 페이지를 이미 받았으면 그 본문을 웹 서처에 그대로 넘겨 E 근거의 출처로 쓴다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    summary = [{"keyword": "re2o", "category": "부작용·주의사항", "n": 5, "citation_rate": 0.0,
-                "recommendation_rate": 0.0, "mention_rate": 0.0}]
+    summary = [{"keyword": "re2o", "category": "부작용·주의사항", "n": 5, "citation_rate": 0.4,
+                "recommendation_rate": 0.0, "mention_rate": 0.0}]   # 인용은 되는데 추천으로 이어지지 않음
     patterns = [{"keyword": "re2o", "category": "부작용·주의사항", "top_competitors": [],
                  "top_source_urls": [{"url": PUBMED_URL, "title": "Re2O in skin regeneration", "count": 3}]}]
-    llm = _weekly_llm([{"file": "index.html", "goal": "논문 근거로 안전성·다운타임 안내 보강",
-                        "allowed_fact_ids": [], "strategy_type": "content"}],
+    llm = _weekly_llm(cause="content_gap", goal="논문 근거로 안전성·다운타임 안내 보강",
                       extra={"web_searcher": {"evidences": [{
                           "fact_id": "E001", "type": "treatment", "key": "downtime",
                           "value": "대부분 48시간 안에 홍조·부기가 가라앉음", "source": PUBMED_URL,
@@ -2729,14 +2870,13 @@ def test_reference_page_is_passed_to_web_searcher_without_extra_search(tmp_path)
 def test_blocked_reference_page_falls_back_to_normal_web_search(tmp_path):
     """논문·기사 페이지가 reCAPTCHA·빈 본문으로 실패하면 넘기지 않고 평소처럼 웹 검색으로 근거를 모은다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
-    summary = [{"keyword": "re2o", "category": "부작용·주의사항", "n": 5, "citation_rate": 0.0,
+    summary = [{"keyword": "re2o", "category": "부작용·주의사항", "n": 5, "citation_rate": 0.4,
                 "recommendation_rate": 0.0, "mention_rate": 0.0}]
     patterns = [{"keyword": "re2o", "category": "부작용·주의사항", "top_competitors": [],
                  "top_source_urls": [{"url": PUBMED_URL, "title": "Re2O trial", "count": 3}]}]
     blocked = ("<html><head><title>Just a moment...</title></head><body>"
                "<p>Enable JavaScript and cookies to continue</p><p>reCAPTCHA</p></body></html>")
-    llm = _weekly_llm([{"file": "index.html", "goal": "연구 근거 보강", "allowed_fact_ids": ["F001"],
-                        "strategy_type": "content"}],
+    llm = _weekly_llm(cause="content_gap", goal="연구 근거 보강",
                       extra={"web_searcher": {"evidences": []}})
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
                        summary_provider=lambda: (summary, patterns),

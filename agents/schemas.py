@@ -80,34 +80,19 @@ class QueryDiscovery(_Strict):
 
 
 # 2. PlannerAgent (Step 0 은 agents/planner.py 의 select_target_segment — LLM 없음)
-class PriorityTarget(_Strict):
-    file: str
-    goal: str
-    allowed_fact_ids: list[str]
-    strategy_type: Literal["html", "content"] = "html"
+# 원인 유형(`cause_type`)은 Python(Step 0)이 정하고, 플래너는 순수 진단만 한다 — 파일 선택은 에디터(Step 3) 몫이다.
+class PlannerResult(_Strict):
+    """플래너 출력(순수 진단): 왜 지는지 · 무엇이 없는지 · 에디터에게 줄 1문장 목표.
 
-
-class Plan(_Strict):
-    priority_targets: list[PriorityTarget]
-
-
-class PlannerDiagnosis(_Strict):
-    """플래너의 원인 진단: 인용·추천이 안 되는 이유를 한 갈래로 정한다."""
+    `cause_type` 은 Python 이 정한 값을 그대로 되돌려 받는다(`geo_index` = 구조·색인 문제,
+    `content_gap` = 추천·의료 답변 근거 내용 부족). 수정 파일·편집 방식은 담지 않는다.
+    """
 
     cause_type: Literal["geo_index", "content_gap"]
     diagnosis_summary: str
-
-
-class PlannerResult(_Strict):
-    """플래너 출력: 원인 진단 + 이번 주 수정 목표(파일 1개)."""
-
-    diagnosis: PlannerDiagnosis
-    plan: Plan
-
-    @field_validator("plan")
-    @classmethod
-    def _single_file(cls, v: Plan) -> Plan:
-        return Plan(priority_targets=v.priority_targets[:1])  # 한 주에 파일 1개 원칙
+    gaps: list[str] = Field(default_factory=list)
+    required_evidence: list[str] = Field(default_factory=list)
+    goal: str = ""
 
 
 class Violation(_Strict):
@@ -121,7 +106,7 @@ class GateDecision(_Strict):
     violations: list[Violation]
 
 
-# 4. EditorAgent
+# 3. EditorAgent
 class Patch(_Strict):
     file: str
     diff: str
@@ -133,6 +118,17 @@ class Patch(_Strict):
 
 class PatchSet(_Strict):
     patches: list[Patch]
+
+
+class EditorResult(_Strict):
+    """에디터 출력: 수정할 파일 **1개**(`target_file`)와 그 파일의 부분 diff 패치.
+
+    후보(`editable_pages`) 중 어느 파일을 고칠지는 에디터가 정한다 — 플래너는 파일을 고르지 않는다.
+    `target_file` 이 후보 밖이면 Python 이 패치에 적힌 파일로 되돌려 검증한다(`agents/editor.py`).
+    """
+
+    target_file: str = ""
+    patches: list[Patch] = Field(default_factory=list)
 
 
 # 온보딩 팩트 추출

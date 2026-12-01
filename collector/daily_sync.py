@@ -208,8 +208,10 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
         last = (t.get("attempts") or [{}])[-1]
         dt = datetime.strptime(tr.stem[6:], "%Y%m%d_%H%M%S")
         wk = dt.strftime("%Y-W%W")
-        # 4단계 기록은 planner.plan, 이전 기록은 plan 에 있다(둘 다 읽는다)
-        targets = ((t.get("planner") or {}).get("plan") or t.get("plan") or {}).get("priority_targets", [])
+        # 4단계 이후 기록은 planner 자체가 진단(cause_type·goal)이고, 이전 기록은 planner.plan·plan 에 목표가 있다
+        planner = t.get("planner") or {}
+        targets = ((planner.get("plan") or t.get("plan") or {}).get("priority_targets")
+                   or ([{"goal": planner["goal"]}] if planner.get("goal") else []))
         patches = last.get("patches", {}).get("patches", [])
         stamp = tr.stem[6:]
         parts = tr.parts

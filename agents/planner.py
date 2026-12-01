@@ -1,45 +1,95 @@
-"""플래너(Planner) — 주간 GEO 파이프라인의 Step 0·1. 파이프라인이 쓸 '이번 주 공략 카테고리·질문'과,
-에디터(Editor)가 그 파일 하나를 어떻게 고칠지 알려 줄 '원인 진단 + 수정 목표 1개'를 낸다.
+"""플래너(Planner) — 주간 GEO 파이프라인의 Step 0·1. 파이프라인이 쓸 '이번 주 공략 카테고리·질문 1개'와,
+에디터에게 줄 '원인 진단(순수 진단)'을 낸다.
 
 4단계 선형 구조(Planner → [Web Searcher] → Editor → Verifier)의 앞 두 단계다.
 
 0) `select_target_segment`: 성적표(`summary`)·질문별 성적(`question_stats`)·경쟁사 패턴·지난 사이클 기록·
-   온보딩 감사(`audit_findings`)만으로 이번 주 공략 **카테고리 1개**와 그 안에서 **가장 약한 질문 1개**를
-   고른다. LLM 을 쓰지 않아 재현 가능하고 "왜 이 카테고리인가"가 근거 문장으로 남는다.
-1) `PlannerAgent`: 예전의 진단 LLM 호출과 오케스트레이터 플래닝을 **한 번의 호출**로 합쳤다.
-   입력은 5종(공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 · 수정 가능 파일·팩트·감사)뿐이고,
-   출력은 원인(`cause_type`·`diagnosis_summary`)과 수정 목표(`priority_targets` 1개: 파일·목표·허용 팩트·담당
-   `html`/`content`)다. 성적표(`summary`)는 0단계 선정과 보고서 `## 1. 현재 성적표`에만 쓰고 LLM 에는 넘기지 않는다
-   — 공략 대상(`target`)이 그 카테고리·질문의 `n`·인용률·추천률을 이미 담고 있어 중복이다.
+   온보딩 감사(`audit_findings`)만으로 이번 주 공략 **카테고리 1개**와 그 안의 **공략 질문 1개**를 고른다.
+   질문별 성적이 없으면 `queries.json` 의 그 (키워드, 카테고리) 첫 질문을 공략 질문으로 쓴다 — 질문은 항상 1개다.
+   LLM 을 쓰지 않아 재현 가능하고 "왜 이 카테고리·질문인가"가 근거 문장으로 남는다.
+   원인 유형(`cause_type`)도 Python 이 정한다(`cause_type_of`) — 인용률 0% 면 `geo_index`, 인용되는데 추천으로
+   이어지지 않으면 `content_gap`, 같은 대상이 지난 사이클에 `flat`/`down` 이었으면 둘을 뒤집고, 정본과 다른
+   사실 표기(온보딩 감사)는 내용 정정이므로 `content_gap` 으로 고정한다.
+1) `PlannerAgent`: **순수 진단**이다. 입력은 5종(공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 ·
+   검증 팩트·감사)뿐이고, 출력은 Python 이 정한 `cause_type` 을 그대로 쓴 원인 진단(`diagnosis_summary`)·격차
+   (`gaps`)·필요한 외부 근거(`required_evidence`)·에디터 목표 1문장(`goal`)이다. **어느 파일을 어떻게 고칠지는
+   에디터가 정한다** — 플래너는 파일을 고르지 않는다. 성적표(`summary`)는 0단계 선정과 보고서 `## 1. 현재 성적표`에만
+   쓰고 LLM 에는 넘기지 않는다 — 공략 대상(`target`)이 그 카테고리·질문의 `n`·인용률·추천률을 이미 담고 있다.
 """
 from __future__ import annotations
 
 from .planner_analysis import _pct, classify_intent
 from .base import BaseAgent
-from .prechecks import is_editable, is_protected, norm_path
-from .schemas import Plan, PlannerResult, PriorityTarget
+from .schemas import PlannerResult
 
 # 사실 정합성(정본과 다른 표기) 후보의 카테고리 접두어 — 노출 지표가 아니라 온보딩 감사에서 나온 항목이다.
 FACT_CATEGORY_PREFIX = "사실 정합성("
 
 QUESTION_FIELDS = ("question", "n", "citation_rate", "recommendation_rate")
 METRIC_FIELDS = ("n", "citation_rate", "recommendation_rate")
+# 같은 대상이 효과 없음/하락이었던 사이클 — 같은 원인을 반복하지 않도록 원인 유형을 뒤집는 신호
+FLIP_EFFECTS = ("flat", "down")
 
 
-def planner_target(target: dict | None) -> dict:
-    """플래너 LLM에 넘길 `target` — 노출 지표(`n`·`citation_rate`·`recommendation_rate`)를 **한 벌만** 담는다.
+def cause_type_of(target: dict | None, previous_cycle: dict | None = None,
+                  audit_findings: list[dict] | None = None) -> str:
+    """원인 유형(`geo_index` | `content_gap`)을 Python 으로 정한다(LLM 판단 없음·재현 가능).
 
-    `target_question`이 있으면 그 세 키에 **그 질문**의 성적을 담고, 같은 수치를 되풀이하던 `target_question_stats`
-    중복 dict 는 뺀다. `target_question`이 없으면 카테고리 성적이 그대로 남는다.
-    원본 `target`(`select_target_segment` 반환)은 그대로 두므로 보고서(`weekly_report_md`) 2-1 의 질문 수치와
-    대시보드·에디터 입력은 바뀌지 않는다.
+    규칙
+    1. 인용률 0% → `geo_index`(검색·색인·구조 문제), 인용률 > 0% → `content_gap`(추천·의료 답변 근거 내용 부족).
+    2. 지난 사이클이 **같은 대상**(키워드·카테고리)이었고 효과가 `flat`/`down` 이면 둘을 뒤집는다
+       — 같은 원인을 두 주 연속 반복하지 않는다.
+    3. 정본과 다른 사실 표기(온보딩 감사의 `site_fact_mismatch`)가 이번 공략 대상이면 내용 정정 문제라
+       `content_gap` 으로 고정한다(구조를 손봐도 틀린 사실은 그대로 남는다).
+    """
+    t = target or {}
+    ct = "geo_index" if float(t.get("citation_rate") or 0) == 0 else "content_gap"
+
+    prev = previous_cycle or {}
+    same = (str(prev.get("keyword") or ""), str(prev.get("category") or "")) == \
+           (str(t.get("keyword") or ""), str(t.get("category") or ""))
+    if same and prev.get("effect") in FLIP_EFFECTS:
+        ct = "content_gap" if ct == "geo_index" else "geo_index"
+
+    cat = str(t.get("category") or "")
+    if cat.startswith(FACT_CATEGORY_PREFIX) and _fact_finding(cat, audit_findings):
+        ct = "content_gap"
+    return ct
+
+
+def _fact_key(detail: str) -> str:
+    """`hours.friday → 정본 …` 같은 감사 문장에서 항목 키만 뽑는다(카테고리 `사실 정합성(hours.friday)`)."""
+    return str(detail or "").split(" ", 1)[0].rstrip(":")
+
+
+def _fact_finding(category: str, audit_findings: list[dict] | None) -> bool:
+    """이 사실 정합성 카테고리에 대응하는 `site_fact_mismatch` 감사 항목이 있는가(감사가 비면 카테고리만 신뢰)."""
+    key = category.removeprefix(FACT_CATEGORY_PREFIX).rstrip(")")
+    findings = audit_findings or []
+    if not findings:
+        return True
+    return any(f.get("check") == "site_fact_mismatch" and _fact_key(f.get("detail")) == key for f in findings)
+
+
+def planner_target(target: dict | None, *, previous_cycle: dict | None = None,
+                   audit_findings: list[dict] | None = None) -> dict:
+    """플래너 LLM에 넘길 `target` — 공략 질문 1개 + 그 지표 **한 벌** + Python 이 정한 `cause_type`.
+
+    `target_question_stats`(질문 성적)가 있으면 `n`·`citation_rate`·`recommendation_rate` 를 그 질문 성적으로
+    바꾸고 `metrics_scope` 를 `question` 으로, 질문 단위 표본이 아직 없으면 카테고리 성적을 그대로 두고
+    `metrics_scope` 를 `category` 로 밝힌다(수치를 질문 성적으로 오해하지 않게 한다).
+    `cause_type` 은 `cause_type_of` 가 정한 값을 그대로 담는다 — 플래너는 판정하지 않고 되돌려 쓴다.
+    원본 `target`(`select_target_segment` 반환)은 그대로 두므로 보고서 2-1 의 질문 수치와 대시보드·실행 기록은
+    바뀌지 않는다(플래너·에디터에는 이 함수의 결과를 넘긴다).
     """
     out = dict(target or {})
     qstats = out.pop("target_question_stats", None) or {}
-    if out.get("target_question"):
+    scoped = bool(out.get("target_question")) and all(qstats.get(k) is not None for k in METRIC_FIELDS)
+    if scoped:
         for k in METRIC_FIELDS:
-            if qstats.get(k) is not None:
-                out[k] = qstats[k]
+            out[k] = qstats[k]
+    out["metrics_scope"] = "question" if scoped else "category"
+    out["cause_type"] = cause_type_of(out, previous_cycle, audit_findings)
     return out
 
 
@@ -57,6 +107,27 @@ def _weakest_question(question_stats: list[dict] | None, keyword: str, category:
     return {k: best.get(k) for k in QUESTION_FIELDS}
 
 
+def first_query(queries: list | None, brand: str, keyword: str, category: str) -> str:
+    """`queries.json` 의 그 (브랜드, 키워드, 카테고리) **첫 질문** — 질문별 성적이 아직 없을 때의 공략 질문.
+
+    질문 목록에 없는 카테고리(예: 사실 정합성)면 빈 문자열. `QuerySet` 모델·dict 어느 쪽도 받는다.
+    """
+    for raw in queries or []:
+        qs = raw.model_dump() if hasattr(raw, "model_dump") else raw
+        if not isinstance(qs, dict):
+            continue
+        if qs.get("brand") != brand or str(qs.get("keyword") or "").casefold() != keyword.casefold():
+            continue
+        for c in qs.get("categories") or []:
+            if (c or {}).get("name") != category:
+                continue
+            for q in (c.get("queries") or []):
+                main = str((q or {}).get("main") or "").strip()
+                if main:
+                    return main
+    return ""
+
+
 def fact_candidates(audit_findings: list[dict] | None, brand: str) -> list[dict]:
     """온보딩 감사의 `site_fact_mismatch`(정본과 다른 사실 표기)를 후보 항목으로 바꾼다(LLM 미사용).
 
@@ -65,7 +136,7 @@ def fact_candidates(audit_findings: list[dict] | None, brand: str) -> list[dict]
     groups: dict[str, list[dict]] = {}
     for f in audit_findings or []:
         if f.get("check") == "site_fact_mismatch":
-            groups.setdefault(f["detail"].split(" ", 1)[0].rstrip(":"), []).append(f)
+            groups.setdefault(_fact_key(f.get("detail")), []).append(f)
     return [{"keyword": brand, "category": f"{FACT_CATEGORY_PREFIX}{key})", "citation_rate": 0.0,
              "recommendation_rate": 0.0, "n": 0, "fact": True,
              "competitor_gap_summary": "테스트 0회(노출 지표 없음, 수치 무의미). 온보딩 감사 결과: "
@@ -75,7 +146,8 @@ def fact_candidates(audit_findings: list[dict] | None, brand: str) -> list[dict]
 
 def select_target_segment(summary: list[dict] | None = None, *, question_stats: list[dict] | None = None,
                           competitor_patterns: list[dict] | None = None, previous_cycles: list[dict] | None = None,
-                          audit_findings: list[dict] | None = None, brand: str = "") -> dict | None:
+                          audit_findings: list[dict] | None = None, brand: str = "",
+                          queries: list | None = None) -> dict | None:
     """이번 주에 공략할 **카테고리 1개**(keyword / category)를 고른다 — LLM 없이 성적표·지표·지난 사이클만 쓰는
     재현 가능한 규칙이다(추측 없이 근거가 남는다).
 
@@ -84,8 +156,9 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
     2. 인용률 → 추천률이 낮은 카테고리부터(둘 다 0%처럼 동률이면 아래 규칙으로).
     3. 동률이면 ① 최근 사이클에서 공략한 적 없는 카테고리 ② 테스트 횟수(`n`)가 큰 카테고리 ③ 원래 순서.
 
-    반환: keyword·category·비율·n·intent·rationale(고른 이유)·goal(플래너에게 줄 공략 목표).
-    `question_stats`가 있으면 그 카테고리 안 가장 약한 질문 1개를 `target_question`·`target_question_stats`로 붙인다.
+    반환: keyword·category·비율·n·intent·rationale(고른 이유)·goal(플래너에게 줄 공략 목표)와 **공략 질문 1개**
+    (`target_question`, 있으면 그 질문의 성적 `target_question_stats`). 그 카테고리에 질문별 성적이 없으면
+    `queries.json` 의 첫 질문을 쓴다 — 질문이 있는 한 공략 질문은 비지 않는다.
     """
     items = [{**{k: s.get(k) for k in ("keyword", "category", "citation_rate", "recommendation_rate", "n")}}
              for s in summary or []]
@@ -151,9 +224,11 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
            "intent": intent, "intent_basis": intent_basis, "rationale": rationale,
            "competitor_gap_summary": w.get("competitor_gap_summary") or "",
            "goal": f"{kw} / {cat} 카테고리(인용률 {_pct(cit)}·추천률 {_pct(rec)})를 이번 주 1순위로 공략"}
-    q = _weakest_question(question_stats, kw, cat)  # 카테고리 안 '가장 약한 질문' 하나를 정조준
+
+    # 카테고리 안 '가장 약한 질문' 하나를 정조준 — 없으면 질문 목록(queries.json)의 첫 질문을 쓴다(질문 1개 원칙)
+    q = _weakest_question(question_stats, kw, cat)
     if q:
-        qstats = {k: q[k] for k in ("n", "citation_rate", "recommendation_rate")}
+        qstats = {k: q[k] for k in METRIC_FIELDS}
         qpat = next((x for x in (pattern or {}).get("by_question") or []
                      if str(x.get("question") or "").strip() == q["question"]), None)
         ranked_q = (qpat or {}).get("top_competitors_ranked") or []
@@ -168,11 +243,19 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
                              f"테스트 {q['n']}회){q_extra}",
                    goal=f"{kw} / {cat} 카테고리(인용률 {_pct(cit)}·추천률 {_pct(rec)})의 질문 "
                         f"\"{q['question']}\"에 바로 답하도록 이번 주 1순위로 공략")
+        return out
+
+    first = first_query(queries, brand or str(kw), kw, cat)
+    if first:
+        out.update(target_question=first,
+                   rationale=f"{rationale} / 이 카테고리의 공략 질문(질문별 성적은 아직 없어 목록 첫 질문): \"{first}\"",
+                   goal=f"{kw} / {cat} 카테고리(인용률 {_pct(cit)}·추천률 {_pct(rec)})의 질문 "
+                        f"\"{first}\"에 바로 답하도록 이번 주 1순위로 공략")
     return out
 
 
 class PlannerAgent(BaseAgent):
-    """Step 1: 원인 진단(`cause_type`)과 수정 목표(파일 1개)를 한 번에 내는 플래너."""
+    """Step 1: 순수 진단 — Python 이 정한 `cause_type` 을 근거로 진단·격차·에디터 목표만 낸다."""
 
     name = "planner"
     prompt_file = "planner.md"
@@ -180,36 +263,32 @@ class PlannerAgent(BaseAgent):
 
     def run(self, *, target: dict, competitor_page: dict | None = None,
             own_pages: list[dict] | None = None, previous_cycle: dict | None = None,
-            site_profile: dict | None = None, brand_facts: dict | None = None,
-            audit_findings: list[dict] | None = None) -> PlannerResult:
-        """5종 입력만 넘긴다(공략 대상·1등 경쟁 페이지 1건·우리 페이지·지난 사이클·수정 가능 파일·팩트·감사).
+            brand_facts: dict | None = None, audit_findings: list[dict] | None = None) -> PlannerResult:
+        """5종 입력만 넘긴다(공략 대상·1등 경쟁 페이지 1건·우리 페이지·지난 사이클·검증 팩트·감사).
 
         성적표(`summary`)는 넘기지 않는다 — `target` 이 그 카테고리·질문의 지표를 이미 담고 있고, 성적표 전량은
         중복 입력이라 토큰만 늘린다(보고서 `## 1. 현재 성적표` 는 파이프라인이 `result["scorecard"]` 로 그린다).
-        `target` 도 `planner_target()` 을 거쳐 지표를 한 벌만 남긴다(공략 질문이 있으면 그 질문의 성적).
-        반환값은 코드로 다시 검증한다 — 수정 가능한 파일 1개만 남기고, `conflict: true` 팩트는 허용 목록에서 뺀다.
+        `target` 은 `planner_target()` 을 거쳐 지표를 한 벌만 남기고 `cause_type` 을 붙인다.
+        파일 선택·편집 방식은 에디터 몫이라 여기서 다루지 않는다.
+        반환값은 코드로 다시 검증한다 — `cause_type` 은 Python 값으로 고정하고, `required_evidence` 는
+        `content_gap` 이고 경쟁 페이지가 이미 받아 둔 논문·기사(`reference`)일 때만 남긴다(그 본문이 곧 근거다).
         """
-        profile = site_profile or {}
-        facts = list((brand_facts or {}).get("facts", []))
         payload = {
-            "target": planner_target(target),  # 지표는 한 벌만(질문이 있으면 그 질문 성적) — 중복 성적표 없음
+            "target": planner_target(target, previous_cycle=previous_cycle, audit_findings=audit_findings),
             "competitor_page": competitor_page or {},
             "own_pages": own_pages or [],
             "previous_cycle": previous_cycle,
-            "editable_pages": profile.get("editable_pages", []) + profile.get("geo_files", [])
-                              + profile.get("doc_files", []),
-            "brand_facts": facts,
+            "brand_facts": list((brand_facts or {}).get("facts", [])),
             "audit_findings": audit_findings or [],
         }
         res: PlannerResult = self._call(payload, history=None)  # 독립 단발 호출(이전 사이클 기억 없음)
-        usable = {f["fact_id"] for f in facts if not f.get("conflict")}
-        targets: list[PriorityTarget] = []
-        for t in res.plan.priority_targets[:1]:  # 파일 1개 원칙 — 범위 밖 파일·미검증 팩트는 코드로 제거
-            f = norm_path(t.file)
-            if is_editable(f, profile) and not is_protected(f, profile):
-                targets.append(PriorityTarget(
-                    file=f, goal=t.goal,
-                    allowed_fact_ids=[i for i in t.allowed_fact_ids if i in usable],
-                    strategy_type=t.strategy_type,
-                ))
-        return PlannerResult(diagnosis=res.diagnosis, plan=Plan(priority_targets=targets))
+        cause = payload["target"]["cause_type"]
+        want_evidence = cause == "content_gap" and (competitor_page or {}).get("page_kind") != "reference"
+        return PlannerResult(
+            cause_type=cause,
+            diagnosis_summary=res.diagnosis_summary,
+            gaps=[str(g).strip() for g in res.gaps if str(g).strip()][:6],
+            required_evidence=[str(e).strip() for e in res.required_evidence if str(e).strip()][:6]
+            if want_evidence else [],
+            goal=res.goal,
+        )

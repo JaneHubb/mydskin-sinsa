@@ -1,6 +1,6 @@
-"""웹 서처(Web Searcher) — 에디터가 쓸 외부 근거를 모으는 Step 2. `content` 보강이 필요할 때만 도는 외부 근거 수집가.
+"""웹 서처(Web Searcher) — 에디터가 쓸 외부 근거를 모으는 Step 2. `content_gap` 보강이 필요할 때만 도는 외부 근거 수집가.
 
-플래너가 `strategy_type == "content"`로 정했을 때만 호출된다(`html`만이면 이 단계는 통째로 건너뛴다).
+플래너가 `cause_type == "content_gap"` 으로 진단했을 때만 호출된다(`geo_index` 구조 수정만이면 이 단계는 통째로 건너뛴다).
 `WebSearch`로 후보를 찾고 `WebFetch`로 직접 열어 본문을 확인한 근거만 `E001~` 팩트로 돌려준다.
 이미 받아 둔 `reference`(논문·의료기사) 페이지가 `reference_page` 로 오면, 그 본문을 직접 근거로 쓰고
 같은 내용을 다시 검색하지 않는다(공식 채널·빠진 사실만 `WebSearch`/`WebFetch`).
@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from .base import BaseAgent
-from .schemas import EvidenceSet, Plan
+from .schemas import EvidenceSet, PlannerResult
 
 OFFICIAL_CHANNELS = [
     {"kind": "official_blog", "name": "네이버 블로그", "url": "https://blog.naver.com/mydskin"},
@@ -27,18 +27,21 @@ class WebSearcherAgent(BaseAgent):
     # 공식 채널 4곳·논문·인용 페이지를 실제로 열어 확인해야 한다(검색 요약만으로 쓰지 않는다).
     tools = ["WebSearch", "WebFetch"]
 
-    def run(self, plan: Plan, target: dict | None, brand: str,
+    def run(self, diagnosis: PlannerResult, target: dict | None, brand: str,
             cited_pages: list[dict] | None = None, reference_page: dict | None = None) -> list[dict]:
-        """reference_page: Step 0 이 이미 받아 둔 논문·의료기사(`page_kind == "reference"`) 1건.
+        """`diagnosis`: 플래너의 진단 — `goal`(에디터 목표)과 `required_evidence`(찾아야 할 사실)를 넘긴다.
+        파일 선택은 에디터 몫이므로 수정 대상 파일은 넘기지 않는다.
+        `reference_page`: Step 0 이 이미 받아 둔 논문·의료기사(`page_kind == "reference"`) 1건.
         있으면 웹 서처는 그 본문에서 바로 `E001~` 근거를 뽑고 중복 `WebSearch` 를 하지 않는다.
         """
-        content_targets = [t.model_dump() for t in plan.priority_targets if t.strategy_type == "content"]
-        if not content_targets:
+        if diagnosis.cause_type != "content_gap":  # 구조·색인 수정만이면 외부 근거가 필요 없다
             return []
         payload: dict = {
             "brand": brand,
             "official_channels": OFFICIAL_CHANNELS,
-            "priority_targets": content_targets,
+            "goal": diagnosis.goal,
+            "required_evidence": diagnosis.required_evidence,
+            "gaps": diagnosis.gaps,
         }
         if target:
             payload["target"] = target

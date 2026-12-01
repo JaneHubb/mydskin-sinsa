@@ -1,13 +1,14 @@
 """주간 개선 사이클 — 4단계 선형 구조: Planner → [Web Searcher] → Editor → Verifier → 배포.
 
-Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카테고리·질문을 고르고, 그 **공략 질문에서 1등인
-경쟁 페이지** 1건만 읽는다(질문에 쌓인 페이지가 없을 때만 카테고리 1등으로 대체, `page_kind`로 clinic/reference 구분)
-→ Step 1 `Planner`(원인 진단 + 수정 목표 1개) → Step 2 `Web Searcher`(`content`일 때만 근거 수집 — 이미 받은
-`reference` 페이지는 바로 근거로 넘김) → Step 3 `Editor`(부분 diff 패치) → Step 4 `Verifier`(독립 검수, 최대 2회 반려 루프)
-→ Step 5 Python `Publisher`.
+Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카테고리·질문 1개를 고르고 원인 유형(`cause_type`)을
+정하며, 그 **공략 질문에서 1등인 경쟁 페이지** 1건만 읽는다(질문에 쌓인 페이지가 없을 때만 카테고리 1등으로 대체,
+`page_kind`로 clinic/reference 구분) → Step 1 `Planner`(**순수 진단** — 파일을 고르지 않는다) → Step 2 `Web Searcher`
+(`content_gap`일 때만 근거 수집 — 이미 받은 `reference` 페이지는 바로 근거로 넘김) → Step 3 `Editor`(후보 파일 중
+**수정할 1개를 고르고** 부분 diff 패치) → Step 4 `Verifier`(독립 검수, 최대 2회 반려 루프) → Step 5 Python `Publisher`.
 
-에디터에게 줄 GEO 기법 후보는 Python(`agents/editor_techniques.py`, AgentGEO·AutoGEO·Globe)이 담당·질문 유형·지난 사이클
-효과로 최대 3개까지 미리 걸러 넘기고, 에디터가 고른 기법 ID(`applied_techniques`)를 기록·보고서·다음 주 쿨다운에 쓴다.
+에디터에게 줄 GEO 기법 후보는 Python(`agents/editor_techniques.py`, AgentGEO·AutoGEO·Globe)이 원인 유형·질문 유형·
+지난 사이클 효과로 최대 3개까지 미리 걸러 넘기고, 에디터가 고른 기법 ID(`applied_techniques`)를 기록·보고서·다음 주
+쿨다운에 쓴다.
 
 외부 의존은 모두 주입식(repo.read, publisher.publish, summary_provider)이라 논문 실험에서
 run_revision_loop()만 따로 떼어 쓸 수 있다.
@@ -23,14 +24,14 @@ from pathlib import Path
 from typing import Callable
 
 from .planner_analysis import (category_targets, fetch_competitor_pages, own_page_structures,
-                               reference_page_for_searcher)
+                               rank_editable_pages, reference_page_for_searcher)
 from .editor import EditorAgent
-from .planner import PlannerAgent, select_target_segment
-from .prechecks import norm_path
+from .planner import PlannerAgent, planner_target, select_target_segment
+from .prechecks import editable_files, norm_path
 from .query_discovery import QueryDiscoveryAgent
 from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, render_report,
                              save_history, update_history)
-from .schemas import Category, GateDecision, PatchSet, Plan, PlannerResult, Query, QuerySet, Violation
+from .schemas import Category, GateDecision, PatchSet, PlannerResult, Query, QuerySet, Violation
 from .editor_techniques import technique_label
 from .verifier import VerifierAgent
 from .web_searcher import WebSearcherAgent
@@ -45,45 +46,54 @@ class RevisionResult:
     patches: PatchSet | None
     patched_files: dict[str, str]
     attempts: list[dict] = field(default_factory=list)  # 실험 로그용 전체 트레이스
+    target_file: str = ""  # 에디터가 고른 수정 파일(검수 통과 전에도 무엇을 고르려 했는지 남긴다)
 
 
-def _scope_violations(plan: Plan, patches: PatchSet) -> list[Violation]:
-    allowed = {norm_path(t.file): set(t.allowed_fact_ids) for t in plan.priority_targets}
+def _scope_violations(patches: PatchSet, editable_pages: list[str]) -> list[Violation]:
+    """에디터 패치가 수정 가능한 후보 파일 안에 있는지만 본다(팩트·금지어는 `prechecks`가 본다)."""
+    allowed = {norm_path(f) for f in editable_pages}
     out = []
     for p in patches.patches:
         f = norm_path(p.file)
         if f not in allowed:
-            out.append(Violation(file=p.file, claim=p.file, reason="플랜에 없는 파일 수정"))
-            continue
-        extra = set(p.cited_fact_ids) - allowed[f]
-        if extra:
-            out.append(Violation(file=f, claim=", ".join(sorted(extra)), reason="플랜의 allowed_fact_ids 밖 팩트 인용"))
+            out.append(Violation(file=p.file, claim=p.file, reason="수정 가능한 파일 목록(editable_pages)에 없는 파일"))
     if not patches.patches:
-        out.append(Violation(file="*", claim="", reason="패치가 비어 있음"))
+        out.append(Violation(file="*", claim="", reason="패치가 비어 있음(수정할 파일을 고르지 못함)"))
     return out
 
 
-def run_revision_loop(*, plan: Plan, files: dict[str, str], brand_facts: dict, edit_rules: dict, site_profile: dict,
-                      editor: EditorAgent, verifier: VerifierAgent, max_rejections: int = 2,
+def run_revision_loop(*, diagnosis: PlannerResult, files: dict[str, str], brand_facts: dict, edit_rules: dict,
+                      site_profile: dict, editor: EditorAgent, verifier: VerifierAgent, max_rejections: int = 2,
                       strict_omission_check: bool = False, competitor_page: dict | None = None,
-                      target: dict | None = None, previous_cycle: dict | None = None) -> RevisionResult:
+                      target: dict | None = None, previous_cycle: dict | None = None,
+                      editable_pages: list[str] | None = None, own_pages: list[dict] | None = None) -> RevisionResult:
+    """에디터 → 검수 반려 루프. 에디터가 후보(`editable_pages`) 중 고른 파일 1개만 검수로 넘긴다.
+
+    `files` 는 후보 파일들의 현재 내용(에디터가 어느 파일을 고를지 판단하고 diff를 쓰는 근거)이다.
+    """
+    editable = [norm_path(f) for f in (editable_pages if editable_pages is not None else list(files))]
     violations: list[Violation] | None = None
     attempts: list[dict] = []
     patches: PatchSet | None = None
+    target_file = ""
     for attempt in range(max_rejections + 1):
-        patches = editor.run(plan, files, brand_facts, edit_rules, violations, competitor_page=competitor_page,
-                             target=target, previous_cycle=previous_cycle)
-        scope = _scope_violations(plan, patches)
+        res = editor.run(diagnosis=diagnosis, editable_pages=editable, files=files, brand_facts=brand_facts,
+                         edit_rules=edit_rules, own_pages=own_pages, violations=violations,
+                         competitor_page=competitor_page, target=target, previous_cycle=previous_cycle)
+        target_file = res.target_file
+        patches = PatchSet(patches=res.patches)
+        scope = _scope_violations(patches, editable)
         if scope:
             decision, patched = GateDecision(decision="FAIL", violations=scope), {}
         else:
             decision, patched = verifier.review(files, patches, brand_facts, site_profile, edit_rules,
                                                 strict_omission_check)
-        attempts.append({"attempt": attempt + 1, "patches": patches.model_dump(), "gate": decision.model_dump()})
+        attempts.append({"attempt": attempt + 1, "target_file": target_file, "patches": patches.model_dump(),
+                         "gate": decision.model_dump()})
         if decision.decision == "PASS":
-            return RevisionResult("PASS", attempt, patches, patched, attempts)
+            return RevisionResult("PASS", attempt, patches, patched, attempts, target_file)
         violations = decision.violations
-    return RevisionResult("FAIL", max_rejections, patches, {}, attempts)
+    return RevisionResult("FAIL", max_rejections, patches, {}, attempts, target_file)
 
 
 KST = timezone(timedelta(hours=9))
@@ -127,9 +137,10 @@ REASON_MD = {"most_recommended": "추천형 카테고리 · 실제 1순위로 �
              "most_cited": "인용형 카테고리 · 가장 많이 인용된 1등 페이지",
              "most_cited_fallback_for_recommendation": "추천형 카테고리 · 추천 병원 페이지 미수집 → 추천 근거 페이지로 대체"}
 STATUS_MD = {"published": "실제 반영 완료", "dry_run": "미리보기(미반영)", "rejected": "검수 반려(미반영)",
-             "publish_failed": "반영 실패"}
-MODE_MD = {"html": "구조·태그 보강(`html`) — 가독성·검색 노출", "content": "의료 정보·소식 보강(`content`)"}
-MODE_SHORT = {"html": "html(구조·태그 보강)", "content": "content(의료 정보 보강)"}
+             "no_plan": "수정 파일 선택 실패(미반영)", "publish_failed": "반영 실패"}
+# 원인 유형(`cause_type`)이 곧 편집 방향이다 — `geo_index` = HTML·스키마 구조, `content_gap` = 의료 정보·근거 내용.
+MODE_MD = {"geo_index": "HTML·스키마 구조 보강", "content_gap": "의료 정보·근거 내용 보강"}
+MODE_SHORT = {"geo_index": "geo_index(구조·태그)", "content_gap": "content_gap(내용 보강)"}
 DECISION_MD = {"PASS": "통과", "FAIL": "반려"}
 PAGE_KIND_MD = {"clinic": "병원 페이지(clinic) — 구조·레이아웃을 비교 대상으로 읽음",
                 "reference": "논문·의료기사(reference) — 의료 내용·근거를 확인해 인용할 출처로 읽음"}
@@ -160,11 +171,23 @@ def _gate_feedback_md(attempts: list[dict]) -> list[str]:
 
 
 def _planner_parts(result: dict) -> tuple[dict, list[dict]]:
-    """실행 기록에서 플래너 결과(진단·목표)를 꺼낸다. 4단계 이전 기록(`diagnosis`/`plan`)도 읽는다(호환)."""
+    """실행 기록에서 플래너 진단과 그때 고른 수정 파일을 꺼낸다(이전 기록 호환).
+
+    4단계 이후 기록은 `planner` 가 곧 진단(`cause_type`·`diagnosis_summary`·`gaps`·`goal`)이고,
+    수정 파일은 `target_file`(또는 패치에 적힌 파일)이다. 그 이전 기록은 `planner.diagnosis`/`diagnosis` 를 읽는다.
+    """
     planner = result.get("planner") or {}
-    diagnosis = planner.get("diagnosis") or result.get("diagnosis") or {}
-    plan = planner.get("plan") or result.get("plan") or {}
-    return diagnosis, plan.get("priority_targets") or []
+    diagnosis = planner if planner.get("cause_type") or planner.get("diagnosis_summary") \
+        else (planner.get("diagnosis") or result.get("diagnosis") or {})
+    target_file = result.get("target_file") or ""
+    if not target_file:
+        last = (result.get("attempts") or [{}])[-1]
+        target_file = last.get("target_file") or next((p.get("file") for p in
+                                                       (last.get("patches") or {}).get("patches") or [] if p.get("file")), "")
+    if not target_file:  # 예전 기록: plan.priority_targets 에 파일이 있다
+        targets = ((planner.get("plan") or result.get("plan") or {}).get("priority_targets") or [])
+        target_file = next((t.get("file") for t in targets if t.get("file")), "")
+    return diagnosis, [{"file": target_file}] if target_file else []
 
 
 def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
@@ -183,7 +206,7 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
 
     status_md = STATUS_MD.get(result.get("status"), result.get("status") or "-")
     rejected_n = f" · 반려 {result.get('rejections', 0)}회"
-    result_line = (status_md + rejected_n if result.get("status") == "rejected"
+    result_line = (status_md + rejected_n if result.get("status") in ("rejected", "no_plan")
                    else f"{status_md} (검수 {DECISION_MD.get(result.get('decision'), result.get('decision') or '-')}, "
                         f"반려 {result.get('rejections', 0)}회)")
     lines = [f"# 주간 GEO 보고서 — {brand}" + (f" ({when})" if when else ""), "",
@@ -207,29 +230,37 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
 
     # ---- 2. 이번 주 작업 — 플래너 · 웹 서처 · 에디터 · 검수
     lines += ["", "## 2. 이번 주 작업 — 플래너 · 웹 서처 · 에디터 · 검수", "",
-              "### 2-1. 플래너 (원인 진단 · 수정 목표)"]
+              "### 2-1. 플래너 (원인 진단)"]
     if target:
         intent_md = {"most_recommended": "추천형", "most_cited": "인용형"}.get(target.get("intent"),
                                                                        target.get("intent") or "-")
         lines += [f"- **공략 카테고리**: `{target.get('keyword')} / {target.get('category')}` "
                   f"(질문 유형 {intent_md} · 근거 {target.get('intent_basis') or '-'})"]
-        if target.get("target_question"):  # 그 카테고리 안에서 가장 약한 질문 1개
+        if target.get("target_question"):  # 공략 질문 1개(질문별 성적이 없을 때는 목록 첫 질문)
             qs = target.get("target_question_stats") or {}
-            lines.append(f"- **공략 질문**: {target['target_question']} "
-                         f"(인용 {_pct(qs.get('citation_rate'))}, 추천 {_pct(qs.get('recommendation_rate'))}, "
-                         f"테스트 {int(qs.get('n') or 0)}회)")
+            if qs:
+                lines.append(f"- **공략 질문**: {target['target_question']} "
+                             f"(인용 {_pct(qs.get('citation_rate'))}, 추천 {_pct(qs.get('recommendation_rate'))}, "
+                             f"테스트 {int(qs.get('n') or 0)}회)")
+            else:
+                lines.append(f"- **공략 질문**: {target['target_question']} "
+                             f"(질문 단위 표본 없음 — 카테고리 기준 인용 {_pct(target.get('citation_rate'))}·"
+                             f"추천 {_pct(target.get('recommendation_rate'))})")
         lines.append(f"- **이유**: {target.get('rationale') or '-'}")
-        lines.append(f"- **진단 원인**: {CAUSE_MD.get(diagnosis.get('cause_type'), diagnosis.get('cause_type') or '-')}")
+        cause = diagnosis.get("cause_type")
+        lines.append(f"- **진단 원인**: {CAUSE_MD.get(cause, cause or '-')}"
+                     + (f" (`{cause}`)" if cause else ""))
         if diagnosis.get("diagnosis_summary"):
             lines.append(f"- **진단 내용**: {diagnosis['diagnosis_summary']}")
+        if diagnosis.get("gaps"):
+            lines.append(f"- **부족한 것(격차)**: {' · '.join(str(g) for g in diagnosis['gaps'])}")
+        if diagnosis.get("goal"):
+            lines.append(f"- **에디터 지시**: {diagnosis['goal']}")
+        if diagnosis.get("required_evidence"):
+            lines.append(f"- **필요한 외부 근거**: {' · '.join(str(e) for e in diagnosis['required_evidence'])}")
         prev = result.get("previous_cycle") or {}
         if prev.get("summary"):
             lines.append(f"- **지난주 변경 효과(닫힌 피드백)**: {prev['summary']}")
-        if plan_targets:
-            for t in plan_targets:
-                lines.append(f"- **수정 목표**: `{t.get('file')}` · {MODE_MD.get(t.get('strategy_type'), t.get('strategy_type'))}")
-                if t.get("goal"):
-                    lines.append(f"  - 공략 목표(경쟁 페이지 대비 메울 격차): {t['goal']}")
     else:
         lines.append("- 공략 카테고리를 정하지 못했습니다(성적표 비어 있음).")
 
@@ -253,12 +284,13 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
         lines.append("  - 다른 카테고리 페이지로 대체하지 않고, 이번 주는 우리 페이지와 성적표만으로 수정했습니다.")
 
     lines += ["", "### 2-3. 에디터 (수정 내역)"]
+    cause = diagnosis.get("cause_type") or ""
     if plan_targets:
         for t in plan_targets:
-            lines.append(f"- **담당**: {MODE_MD.get(t.get('strategy_type'), t.get('strategy_type'))} · "
-                         f"**파일**: `{t.get('file')}`")
+            lines.append(f"- **수정 파일**: `{t.get('file')}` · {MODE_MD.get(cause, cause or '-')}"
+                         + (f" (`{cause}`)" if cause else ""))
         if result.get("web_search_skipped"):
-            lines.append("- **웹 서처**: 생략 — `html` 구조 수정만이라 외부 근거 검색을 하지 않음")
+            lines.append("- **웹 서처**: 생략 — `geo_index` 구조 수정만이라 외부 근거 검색을 하지 않음")
         else:
             ids = ", ".join(e.get("fact_id", "") for e in evidence) or "없음"
             lines.append(f"- **웹 서처**: 외부 근거 {len(evidence)}건 수집({ids}) — 공식 채널·논문·의료기사에서 직접 열어 확인")
@@ -278,6 +310,8 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
             lines.append("- 패치 결과 없음(검수에서 채택된 변경 없음)")
     else:
         lines.append("- 수정 대상 없음")
+        if result.get("editor_note"):
+            lines.append(f"- **사유**: {result['editor_note']}")
 
     gate_decision = last.get("gate", {}).get("decision") or result.get("decision") or "-"
     lines += ["", "### 2-4. 검수 (Verifier)",
@@ -295,6 +329,8 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
             lines.append(f"- 업로드 {len(pub['uploaded'])}건")
         if pub.get("health"):
             lines.append("- 헬스체크: " + ", ".join(f"`{u}` {s}" for u, s in pub["health"].items()))
+    elif result.get("status") == "no_plan":
+        lines.append("- 배포하지 않음(수정할 파일을 고르지 못해 편집 없음)")
     elif result.get("decision") != "PASS":
         lines.append("- 배포하지 않음(검수 반려 — 사람 확인 필요)")
     else:
@@ -430,8 +466,9 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
                           now: datetime | None = None) -> dict | None:
     """직전 **배포된** 주간 사이클의 공략 카테고리를 이번 주 성적표와 비교한다(닫힌 피드백 루프).
 
-    지난주에 무엇을(어느 카테고리·어떤 모드·어떤 파일) 고쳤고 그 뒤 인용률·추천률이 어떻게 움직였는지를
-    플래너에게 넘겨, 같은 각도가 안 통했으면 모드·각도를 바꾸게 한다. `summary`는 이번 주 성적표.
+    지난주에 무엇을(어느 카테고리·어떤 원인 유형(`cause_type`)·어떤 파일) 고쳤고 그 뒤 인용률·추천률이 어떻게
+    움직였는지를 넘겨, 같은 원인이 안 통했으면 Step 0 이 원인 유형을 뒤집고(`planner.cause_type_of`) 에디터가
+    다른 각도를 잡게 한다. `summary`는 이번 주 성적표.
     """
     if not trace_dir:
         return None
@@ -451,8 +488,21 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
                   or _rate_of((d.get("diagnosis") or {}).get("weaknesses"), key)
                   or {"citation_rate": t.get("citation_rate"), "recommendation_rate": t.get("recommendation_rate")})
         current = _rate_of(summary, key)
-        targets = ((d.get("planner") or {}).get("plan") or d.get("plan") or {}).get("priority_targets") or []
-        modes = sorted({x.get("strategy_type") or "html" for x in targets})
+        planner = d.get("planner") or {}
+        # 그때의 원인 유형(4단계 이전 기록은 diagnosis.cause_type 또는 weaknesses[0].cause_type)과 
+        # 수정 파일(예전 기록은 plan.priority_targets)
+        weaknesses = (planner.get("diagnosis") or d.get("diagnosis") or {}).get("weaknesses") or []
+        cause = planner.get("cause_type") or (planner.get("diagnosis") or {}).get("cause_type") \
+            or (d.get("diagnosis") or {}).get("cause_type") \
+            or next((w.get("cause_type") for w in weaknesses if w.get("cause_type")), "")
+        targets = ((planner.get("plan") or d.get("plan") or {}).get("priority_targets") or [])
+        last_attempt = (d.get("attempts") or [{}])[-1]
+        files = next((c for c in (
+            [d["target_file"]] if d.get("target_file") else [],
+            [last_attempt["target_file"]] if last_attempt.get("target_file") else [],
+            [x.get("file") for x in targets if x.get("file")],
+            sorted({p.get("file") for p in (last_attempt.get("patches") or {}).get("patches") or [] if p.get("file")}),
+        ) if c), [])
         try:
             at = datetime.strptime(f.stem[6:], "%Y%m%d_%H%M%S").replace(tzinfo=KST)
             days = max((now - at).days, 0)
@@ -470,19 +520,18 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
             effect = "down"
         else:
             effect = "flat"
-        mode_md = "+".join(MODE_SHORT.get(m, m) for m in modes) or "-"
+        cause_md = MODE_SHORT.get(cause, cause or "-")
         # 그때 적용한 GEO 기법 — 다음 주 에디터 후보에서 효과 없던 기법을 빼는 Globe 식 쿨다운 입력
-        applied = list(d.get("applied_techniques") or applied_technique_ids(
-            ((d.get("attempts") or [{}])[-1].get("patches") or {}).get("patches")))
+        applied = list(d.get("applied_techniques") or applied_technique_ids(last_attempt.get("patches", {}).get("patches")))
         tech_md = f" · 기법 {', '.join(applied)}" if applied else ""
         where = f"지난 사이클({at_md}" + (f", {days}일 전" if days is not None else "") + f")에서 `{t['keyword']} / {t['category']}` 카테고리를 " \
-                f"{mode_md} 모드로 " + (", ".join(f"`{x.get('file')}`" for x in targets) or "(파일 없음)") + f" 수정·배포함{tech_md}"
+                f"{cause_md} 로 " + (", ".join(f"`{x}`" for x in files) or "(파일 없음)") + f" 수정·배포함{tech_md}"
         if effect == "no_sample":
             verdict = "이번 주 테스트에 그 카테고리가 없어 효과를 확인할 수 없음"
         elif effect == "flat":
             verdict = (f"인용률 {_pct(before.get('citation_rate'))}→{_pct(current['citation_rate'])}, "
                        f"추천률 {_pct(before.get('recommendation_rate'))}→{_pct(current['recommendation_rate'])}로 변화 없음"
-                       f" — 같은 모드·각도 반복 대신 다른 모드나 다른 페이지·섹션을 시도할 것")
+                       f" — 같은 원인 반복 대신 이번 주 원인 유형(cause_type)을 뒤집어 다른 각도로 시도")
         elif effect == "up":
             verdict = (f"인용률 {_pct(before.get('citation_rate'))}→{_pct(current['citation_rate'])}, "
                        f"추천률 {_pct(before.get('recommendation_rate'))}→{_pct(current['recommendation_rate'])}로 상승"
@@ -492,7 +541,7 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
                        f"추천률 {_pct(before.get('recommendation_rate'))}→{_pct(current['recommendation_rate'])}로 하락"
                        f" — 그 수정이 오히려 악영향이었는지 되돌리거나 다른 각도를 검토")
         return {"at": at_md, "days_ago": days, "keyword": t["keyword"], "category": t["category"],
-                "strategy_type": "+".join(modes), "files": [x.get("file") for x in targets],
+                "cause_type": cause, "files": files,
                 "applied_techniques": applied,
                 "before": before, "current": current, "delta": delta, "effect": effect,
                 "summary": f"{where} · {verdict}"}
@@ -537,6 +586,20 @@ class GeoPipeline:
 
     def _cfg(self, name: str) -> dict:
         return json.loads((self.config_dir / name).read_text(encoding="utf-8"))
+
+    def _query_sets(self) -> list[dict]:
+        """`queries.json`(브랜드·키워드별 카테고리·질문) — 공략 질문을 질문 목록의 첫 질문으로 매길 때 쓴다.
+
+        파일이 없거나 깨져도 사이클은 계속 돈다(공략 질문만 비고 카테고리 단위로 진단).
+        """
+        path = self.config_dir / "queries.json"
+        if not path.exists():
+            return []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [q for q in raw if isinstance(q, dict)] if isinstance(raw, list) else []
 
     def _reports_dir(self) -> Path:
         if self.reports_dir:
@@ -683,7 +746,8 @@ class GeoPipeline:
         target = select_target_segment(summary, question_stats=question_stats or None,
                                        competitor_patterns=competitors,
                                        previous_cycles=previous_cycle_targets(self.trace_dir),
-                                       audit_findings=audit_findings, brand=profile["brand"])
+                                       audit_findings=audit_findings, brand=profile["brand"],
+                                       queries=self._query_sets())
         if not target:  # 성적표·감사 모두 비었으면 공략 대상을 정할 수 없다
             return {"status": "no_weakness", "scorecard": summary, "data_window": window}
         print(f"    이번 주 공략: {target['keyword']} / {target['category']} — {target['rationale']}", flush=True)
@@ -704,23 +768,20 @@ class GeoPipeline:
         else:
             print(f"    경쟁 페이지 없음: {page_note}", flush=True)
 
-        # ---- Step 1: Planner (원인 진단 + 수정 목표)
-        print("[3/6] 플래너 — 원인 진단·수정 목표 작성 중...", flush=True)
-        own_pages = own_page_structures(self.repo, profile)
+        # ---- Step 1: Planner (순수 진단 — 파일은 고르지 않는다)
+        print("[3/6] 플래너 — 원인 진단 작성 중...", flush=True)
+        # 에디터가 고를 후보 파일(최대 4개)을 같은 순서로 플래너·에디터에 넘긴다 — 로컬 읽기만 하고 LLM 은 쓰지 않는다.
+        contents = {f: self.repo.read(f) or "" for f in editable_files(profile)}
+        candidates = rank_editable_pages(profile, contents, target)
+        own_pages = own_page_structures(self.repo, {**profile, "focus_pages": candidates})
+        # 플래너·에디터가 같은 공략 대상을 본다 — 지표 한 벌 + Python 이 정한 `cause_type`
+        planner_input = planner_target(target, previous_cycle=previous, audit_findings=audit_findings)
         planned: PlannerResult = self.planner.run(
-            target=target, competitor_page=page, own_pages=own_pages or None,
-            previous_cycle=previous, site_profile=profile, brand_facts=facts, audit_findings=audit_findings)
-        plan = planned.plan
-        if not plan.priority_targets:
-            print("    수정 목표 없음(수정 가능한 파일로 계획되지 않음)", flush=True)
-            result = {"status": "no_plan", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
-                      "scorecard": summary, "target": target, "previous_cycle": previous,
-                      "competitor_page": _trace_page(page), "competitor_note": page_note,
-                      "planner": planned.model_dump(), "decision": None, "rejections": 0, "attempts": [],
-                      "applied_techniques": [], "reference_page": None, "publish": None}
-            return self._finish(result, profile["brand"])
+            target=planner_input, competitor_page=page, own_pages=own_pages or None,
+            previous_cycle=previous, brand_facts=facts, audit_findings=audit_findings)
+        print(f"    진단: {planned.cause_type} — {planned.diagnosis_summary}", flush=True)
 
-        # ---- Step 2: Web Searcher (content 일 때만)
+        # ---- Step 2: Web Searcher (content_gap 일 때만)
         # 이미 받아 둔 `reference`(논문·기사) 페이지는 웹 서처에 그대로 넘겨 중복 검색 없이 근거로 쓴다.
         ref_page = reference_page_for_searcher(page)
         reference = ({"url": page.get("url"), "title": page.get("title"), "domain": page.get("domain"),
@@ -728,40 +789,40 @@ class GeoPipeline:
                       "reason": "" if ref_page else "이미 받은 본문이 300자 미만이거나 차단(reCAPTCHA) 화면이라 직접 근거로 쓰지 않음"}
                      if page and page.get("page_kind") == "reference" else None)
         evidences: list[dict] = []
-        content_mode = any(t.strategy_type == "content" for t in plan.priority_targets)
+        content_mode = planned.cause_type == "content_gap"
         if content_mode:
             print("[4/6] 웹 서처 — 외부 근거 수집 중...", flush=True)
             if ref_page:
                 print(f"    이미 받은 참고 페이지(논문·기사)를 직접 근거로 넘김: {ref_page['url']}", flush=True)
             evidences = self.web_searcher.run(
-                plan, target, profile["brand"],
+                planned, target, profile["brand"],
                 cited_pages=[{k: page.get(k) for k in ("domain", "url", "title", "selection_reason", "snippet")}]
                 if page else None, reference_page=ref_page)
             print(f"    근거 {len(evidences)}건 수집", flush=True)
-        else:  # html 구조 수정만 — 논문·기사 검색이 필요 없다(시간·구독 사용량 절약)
-            print("[4/6] 웹 서처 — html 모드 전용 → 웹 검색 생략", flush=True)
+        else:  # geo_index 구조·색인 수정만 — 논문·기사 검색이 필요 없다(시간·구독 사용량 절약)
+            print("[4/6] 웹 서처 — geo_index(구조·태그) 수정 → 웹 검색 생략", flush=True)
         effective_facts = {**facts, "facts": facts.get("facts", []) + evidences}
-        if evidences:
-            ev_ids = [e["fact_id"] for e in evidences]
-            for t in plan.priority_targets:
-                if t.strategy_type == "content":
-                    t.allowed_fact_ids = list(dict.fromkeys(t.allowed_fact_ids + ev_ids))
-        files = {t.file: self.repo.read(t.file) or "" for t in plan.priority_targets}
+        files = {f: contents.get(f, "") for f in candidates}
 
-        # ---- Step 3(Editor) → Step 4(Verifier): 반려되면 에디터가 고쳐 다시 낸다
-        print(f"[5/6] 에디터 패치 생성·검수 중... ({', '.join(t.file for t in plan.priority_targets)})", flush=True)
-        rev = run_revision_loop(plan=plan, files=files, brand_facts=effective_facts, edit_rules=rules,
+        # ---- Step 3(Editor: 파일 1개 선택) → Step 4(Verifier): 반려되면 에디터가 고쳐 다시 낸다
+        print(f"[5/6] 에디터 — 후보 {len(candidates)}개 중 수정할 파일 선택·패치 생성·검수 중"
+              f"({', '.join(candidates)})", flush=True)
+        rev = run_revision_loop(diagnosis=planned, files=files, brand_facts=effective_facts, edit_rules=rules,
                                 site_profile=profile, editor=self.editor, verifier=self.verifier,
                                 max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check,
-                                competitor_page=page, target=target, previous_cycle=previous)
-        print(f"    검수 완료: {rev.decision} (반려 {rev.rejections}회)", flush=True)
+                                competitor_page=page, target=planner_input, previous_cycle=previous,
+                                editable_pages=candidates, own_pages=own_pages)
+        print(f"    검수 완료: {rev.decision} (반려 {rev.rejections}회) · 수정 파일: {rev.target_file or '없음'}",
+              flush=True)
         applied = applied_technique_ids((rev.patches.model_dump() if rev.patches else {}).get("patches"))
         if applied:
             print(f"    적용한 GEO 기법: {', '.join(applied)}", flush=True)
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
                   "scorecard": summary, "target": target, "previous_cycle": previous,
                   "competitor_page": _trace_page(page), "competitor_note": page_note,
-                  "planner": planned.model_dump(), "evidence": evidences, "web_search_skipped": not content_mode,
+                  "planner": planned.model_dump(), "target_file": rev.target_file,
+                  "editable_candidates": candidates,
+                  "evidence": evidences, "web_search_skipped": not content_mode,
                   "reference_page": reference,
                   "applied_techniques": applied,
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
@@ -769,10 +830,12 @@ class GeoPipeline:
         # ---- Step 5 (Python Publisher): 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).
         if rev.decision == "PASS":
             print("[6/6] 배포 중...", flush=True)
-            goals = "; ".join(t.goal for t in plan.priority_targets)[:120]
-            pub = self.publisher.publish(rev.patched_files, f"geo: {goals}")
+            pub = self.publisher.publish(rev.patched_files, f"geo: {planned.goal or target.get('goal') or ''}"[:160])
             status = "dry_run" if pub.mode == "dry_run" else ("published" if pub.ok else "publish_failed")
             result.update(status=status, publish=pub.to_dict())
+        elif not rev.target_file or not (rev.patches and rev.patches.patches):
+            print("[6/6] 배포하지 않음 — 에디터가 수정할 파일을 고르지 못함", flush=True)
+            result.update(status="no_plan", editor_note="에디터가 수정 가능한 후보 파일(editable_pages)에서 파일을 고르지 못했습니다.")
         else:
             print("[6/6] 배포하지 않음 — 검수 반려(사람 확인 필요)", flush=True)
         return self._finish(result, profile["brand"])

@@ -682,3 +682,46 @@ def own_page_structures(repo, profile: dict, max_files: int = 4, max_text: int =
         page = parse_page_structure(html, home + f, max_text=max_text)
         out.append({"file": f, **page})
     return out
+
+
+# ----- 에디터 후보 파일 순위(Step 3 입력 준비) -----
+# 한 주에 파일 1개만 고치므로 에디터에게 모든 수정 가능 파일의 **전문**을 넘길 수는 없다(토큰). 수정 가능한 파일은
+# 전부 로컬에서 읽어 두고(비용 0), 공략 대상과의 관련도로 줄 세워 상위 몇 개만 후보로 넘긴다. 결정적으로(LLM 없이)
+# 고르므로 같은 입력이면 같은 후보가 나온다.
+EDITOR_CANDIDATE_LIMIT = 4
+_TOKEN = re.compile(r"[0-9A-Za-z가-힣]{2,}")
+
+
+def _target_tokens(target: dict | None) -> list[str]:
+    """공략 대상(카테고리·공략 질문)에서 2자 이상 토큰을 뽑는다 — 파일 관련도 비교용('가격·비용' → '가격','비용')."""
+    t = target or {}
+    text = " ".join(str(t.get(k) or "") for k in ("category", "target_question"))
+    seen: list[str] = []
+    for w in _TOKEN.findall(text):
+        if w not in seen:
+            seen.append(w)
+    return seen
+
+
+def rank_editable_pages(profile: dict, contents: dict[str, str] | None = None,
+                        target: dict | None = None, limit: int = EDITOR_CANDIDATE_LIMIT) -> list[str]:
+    """에디터가 고를 수 있는 후보 파일(최대 `limit`개)을 순위대로 돌린다 — `focus_pages` 먼저, 그다음 관련도 순.
+
+    관련도 = 공략 대상 토큰이 파일 경로·본문(앞 40,000자)에 나오는 횟수 합. 전부 0이면 프로필 순서를 지킨다.
+    이 목록이 그대로 플래너·에디터에 넘어가는 '우리 페이지'(own_pages)와 `editable_pages` 가 되므로,
+    두 단계가 같은 후보 집합을 본다.
+    """
+    from .prechecks import editable_files
+
+    files = editable_files(profile)
+    focus = [f for f in (profile.get("focus_pages") or []) if f in files]
+    tokens = _target_tokens(target)
+    contents = contents or {}
+
+    def score(f: str) -> int:
+        text = (f + "\n" + str(contents.get(f) or "")[:40000]).casefold()
+        return sum(text.count(t.casefold()) for t in tokens)
+
+    order = {f: i for i, f in enumerate(files)}
+    ranked = sorted(files, key=lambda f: (0 if f in focus else 1, -score(f), order[f]))
+    return ranked[:max(limit, 1)]

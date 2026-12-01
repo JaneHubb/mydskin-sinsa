@@ -38,6 +38,17 @@ def is_editable(path: str, profile: dict) -> bool:
     return any(p in profile.get(k, []) for k in ("editable_pages", "geo_files", "doc_files"))
 
 
+def editable_files(profile: dict) -> list[str]:
+    """수정 가능한 파일 목록(프로필 순서 그대로, 중복·보호 파일 제외). 에디터가 고를 수 있는 후보의 원본이다."""
+    out: list[str] = []
+    for k in ("focus_pages", "editable_pages", "geo_files", "doc_files"):
+        for f in profile.get(k) or []:
+            p = norm_path(f)
+            if p and p not in out and not is_protected(p, profile):
+                out.append(p)
+    return out
+
+
 # ---------- diff 적용 ----------
 # 1) 일반 unified diff hunk:  "@@ -10,3 +10,3 @@" + 문맥(' ')/삭제('-')/추가('+') 줄
 # 2) 부분 치환 hunk:          "@@ inline @@" + '-' 줄(바꿀 원문 조각) + '+' 줄(새 조각)
