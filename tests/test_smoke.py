@@ -2210,3 +2210,17 @@ def test_previous_cycle_result_skips_unpublished_and_missing_target(tmp_path):
     (traces / "cycle_20261125_030000.json").write_text(json.dumps(
         {"status": "dry_run", "target": {"keyword": "re2o", "category": "가격·비용"}}), encoding="utf-8")
     assert previous_cycle_result(traces, WEEKLY_SUMMARY) is None
+
+
+def test_weekly_report_dry_run_is_not_called_a_deploy(tmp_path):
+    """dry_run 사이클의 보고서는 '배포 성공'이 아니라 '미리보기만 생성'으로 적는다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    llm = _weekly_llm([{"file": "index.html", "goal": "가격 안내 표·FAQ로 인용 근거 보강",
+                        "allowed_fact_ids": ["F001"], "strategy_type": "html"}])
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(mode="dry_run"),
+                       trace_dir=traces, summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert r["status"] == "dry_run"
+    assert "**미리보기만 생성**(서버 반영 안 함)" in md and "배포 성공 `True`" not in md

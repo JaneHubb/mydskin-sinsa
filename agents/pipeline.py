@@ -216,7 +216,10 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
     # ---- 3. 배포 기록
     lines += ["", "## 3. 배포 기록"]
     if pub:
-        lines.append(f"- 커밋 `{pub.get('commit') or '없음'}` · 배포 성공 `{pub.get('ok')}` · 모드 `{pub.get('mode')}`")
+        if pub.get("mode") == "dry_run":
+            lines.append("- **미리보기만 생성**(서버 반영 안 함) — 커밋·업로드 없음")
+        else:
+            lines.append(f"- 커밋 `{pub.get('commit') or '없음'}` · 배포 성공 `{pub.get('ok')}` · 모드 `{pub.get('mode')}`")
         if pub.get("uploaded"):
             lines.append(f"- 업로드 {len(pub['uploaded'])}건")
         if pub.get("health"):
