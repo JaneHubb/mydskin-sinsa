@@ -98,7 +98,7 @@ def main() -> None:
     finally:
         ssh.close()
 
-    audit_path = ROOT / "config" / "sites" / "sinsa" / "audit.json"
+    audit_path = ROOT / "config" / "sites" / "skin-botox" / "audit.json"
     if audit_path.exists():
         audit = json.loads(audit_path.read_text(encoding="utf-8"))
         audit["findings"] = [

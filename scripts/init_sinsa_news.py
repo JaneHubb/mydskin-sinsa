@@ -53,14 +53,14 @@ def main() -> None:
     finally:
         ssh.close()
 
-    prof_path = ROOT / "config" / "sites" / "sinsa" / "site_profile.json"
+    prof_path = ROOT / "config" / "sites" / "skin-botox" / "site_profile.json"
     if prof_path.exists():
         prof = json.loads(prof_path.read_text(encoding="utf-8"))
         pages = prof.setdefault("editable_pages", [])
         if "news.html" not in pages:
             pages.append("news.html")
             prof_path.write_text(json.dumps(prof, ensure_ascii=False, indent=2), encoding="utf-8")
-            print("Added news.html to config/sites/sinsa/site_profile.json")
+            print("Added news.html to config/sites/skin-botox/site_profile.json")
 
     with urllib.request.urlopen("http://www.mydskin.co.kr/sinsa/news.html", timeout=15) as r:
         print("LIVE HTTP:", r.status)
