@@ -208,7 +208,8 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
         last = (t.get("attempts") or [{}])[-1]
         dt = datetime.strptime(tr.stem[6:], "%Y%m%d_%H%M%S")
         wk = dt.strftime("%Y-W%W")
-        targets = t.get("plan", {}).get("priority_targets", [])
+        # 4단계 기록은 planner.plan, 이전 기록은 plan 에 있다(둘 다 읽는다)
+        targets = ((t.get("planner") or {}).get("plan") or t.get("plan") or {}).get("priority_targets", [])
         patches = last.get("patches", {}).get("patches", [])
         stamp = tr.stem[6:]
         parts = tr.parts
@@ -218,12 +219,14 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
             if md_file.exists():
                 md_text = md_file.read_text(encoding="utf-8")
         if not md_text:
+            rows = (t.get("scorecard") or (t.get("diagnosis") or {}).get("weaknesses") or [])
             ws = "\n".join(
-                f"- {w.get('keyword')} · {w.get('category')}: 인용 {w.get('citation_rate',0)*100:.1f}%, 추천 {w.get('recommendation_rate',0)*100:.1f}% ({w.get('cause_type')})"
-                for w in t.get("diagnosis", {}).get("weaknesses", [])
+                f"- {w.get('keyword')} · {w.get('category')}: 테스트 {int(w.get('n') or 0)}회, "
+                f"인용 {w.get('citation_rate',0)*100:.1f}%, 추천 {w.get('recommendation_rate',0)*100:.1f}%"
+                for w in rows
             )
             ps = "\n".join(f"- {p.get('file')}: {p.get('rationale') or ''}" for p in patches)
-            md_text = f"# 주간 GEO 보고서 ({dt.strftime('%Y-%m-%d %H:%M')})\n\n## 1. 진단\n{ws}\n\n## 2. 수정 요약\n{ps}\n\n## 3. 검수\n- {t.get('decision')} (반려 {t.get('rejections', 0)}회)"
+            md_text = f"# 주간 GEO 보고서 ({dt.strftime('%Y-%m-%d %H:%M')})\n\n## 1. 현재 성적표\n{ws}\n\n## 2. 에디터 수정 요약\n{ps}\n\n## 3. 검수 (Verifier)\n- {t.get('decision')} (반려 {t.get('rejections', 0)}회)"
         by_week[wk] = {
             "at": dt.strftime("%Y-%m-%d %H:%M"),
             "day": dt.strftime("%Y-%m-%d"),

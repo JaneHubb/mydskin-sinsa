@@ -1,4 +1,8 @@
-"""주간 개선 사이클: 진단 → 플랜 → (전략 diff → 독립 검수) 최대 2회 반려 루프 → 배포.
+"""주간 개선 사이클 — 4단계 선형 구조: Planner → [Web Searcher] → Editor → Verifier → 배포.
+
+Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카테고리·질문을 고르고, 그 카테고리의 1등 경쟁
+페이지 1건만 읽는다 → Step 1 `Planner`(원인 진단 + 수정 목표 1개) → Step 2 `Web Searcher`(`content`일 때만 근거
+수집) → Step 3 `Editor`(부분 diff 패치) → Step 4 `Verifier`(독립 검수, 최대 2회 반려 루프) → Step 5 Python `Publisher`.
 
 외부 의존은 모두 주입식(repo.read, publisher.publish, summary_provider)이라 논문 실험에서
 run_revision_loop()만 따로 떼어 쓸 수 있다.
@@ -13,16 +17,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .diagnosis import (FACT_CATEGORY_PREFIX, DiagnosisAgent, competitor_page_brief, fetch_competitor_pages,
-                        own_page_structures, segment_targets)
-from .evidence import EvidenceResearchAgent
-from .orchestrator import OrchestratorAgent
+from .analysis import category_targets, fetch_competitor_pages, own_page_structures
+from .editor import EditorAgent
+from .planner import PlannerAgent, select_target_segment
 from .prechecks import norm_path
 from .query_discovery import QueryDiscoveryAgent
 from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, render_report,
                              save_history, update_history)
-from .schemas import Category, Diagnosis, GateDecision, PatchSet, Plan, Query, QuerySet, Violation, Weakness
-from .strategy import StrategyAgent
+from .schemas import Category, GateDecision, PatchSet, Plan, PlannerResult, Query, QuerySet, Violation
+from .verifier import VerifierAgent
+from .web_searcher import WebSearcherAgent
 
 KST = timezone(timedelta(hours=9))
 
@@ -53,21 +57,21 @@ def _scope_violations(plan: Plan, patches: PatchSet) -> list[Violation]:
 
 
 def run_revision_loop(*, plan: Plan, files: dict[str, str], brand_facts: dict, edit_rules: dict, site_profile: dict,
-                      strategy: StrategyAgent, orchestrator: OrchestratorAgent, max_rejections: int = 2,
-                      strict_omission_check: bool = False, competitor_pages: list[dict] | None = None,
+                      editor: EditorAgent, verifier: VerifierAgent, max_rejections: int = 2,
+                      strict_omission_check: bool = False, competitor_page: dict | None = None,
                       target: dict | None = None) -> RevisionResult:
     violations: list[Violation] | None = None
     attempts: list[dict] = []
     patches: PatchSet | None = None
     for attempt in range(max_rejections + 1):
-        patches = strategy.run(plan, files, brand_facts, edit_rules, violations, competitor_pages=competitor_pages,
-                               target=target)
+        patches = editor.run(plan, files, brand_facts, edit_rules, violations, competitor_page=competitor_page,
+                             target=target)
         scope = _scope_violations(plan, patches)
         if scope:
             decision, patched = GateDecision(decision="FAIL", violations=scope), {}
         else:
-            decision, patched = orchestrator.review(files, patches, brand_facts, site_profile, edit_rules,
-                                                    strict_omission_check)
+            decision, patched = verifier.review(files, patches, brand_facts, site_profile, edit_rules,
+                                                strict_omission_check)
         attempts.append({"attempt": attempt + 1, "patches": patches.model_dump(), "gate": decision.model_dump()})
         if decision.decision == "PASS":
             return RevisionResult("PASS", attempt, patches, patched, attempts)
@@ -102,13 +106,14 @@ def _write_weekly_report(trace_dir: Path, name: str, result: dict, brand: str) -
 
 
 CAUSE_MD = {"geo_index": "검색·인용 노출 부족", "content_gap": "추천 근거 내용 부족"}
-REASON_MD = {"most_recommended": "추천형 구간 · 실제 1순위로 추천된 병원 페이지",
-             "most_cited": "인용형 구간 · 가장 많이 인용된 1등 페이지",
-             "most_cited_fallback_for_recommendation": "추천형 구간 · 추천 병원 페이지 미수집 → 추천 근거 페이지로 대체"}
+REASON_MD = {"most_recommended": "추천형 카테고리 · 실제 1순위로 추천된 병원 페이지",
+             "most_cited": "인용형 카테고리 · 가장 많이 인용된 1등 페이지",
+             "most_cited_fallback_for_recommendation": "추천형 카테고리 · 추천 병원 페이지 미수집 → 추천 근거 페이지로 대체"}
 STATUS_MD = {"published": "실제 반영 완료", "dry_run": "미리보기(미반영)", "rejected": "검수 반려(미반영)",
              "publish_failed": "반영 실패"}
 MODE_MD = {"html": "구조·태그 보강(`html`) — 가독성·검색 노출", "content": "의료 정보·소식 보강(`content`)"}
 MODE_SHORT = {"html": "html(구조·태그 보강)", "content": "content(의료 정보 보강)"}
+DECISION_MD = {"PASS": "통과", "FAIL": "반려"}
 
 
 def _stats_md(stats: dict | None) -> str:
@@ -135,80 +140,102 @@ def _gate_feedback_md(attempts: list[dict]) -> list[str]:
     return out
 
 
+def _planner_parts(result: dict) -> tuple[dict, list[dict]]:
+    """실행 기록에서 플래너 결과(진단·목표)를 꺼낸다. 4단계 이전 기록(`diagnosis`/`plan`)도 읽는다(호환)."""
+    planner = result.get("planner") or {}
+    diagnosis = planner.get("diagnosis") or result.get("diagnosis") or {}
+    plan = planner.get("plan") or result.get("plan") or {}
+    return diagnosis, plan.get("priority_targets") or []
+
+
 def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
-    """주간 보고서 본문(고정 3섹션 · 2섹션은 모델별 4단계). 테스트·대시보드·아카이브 공용."""
+    """주간 보고서 본문(고정 3섹션 · 2섹션은 4단계 이름). 테스트·대시보드·아카이브 공용."""
     when = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]}" if len(stamp) >= 13 else stamp
-    weaknesses = [w for w in (result.get("diagnosis") or {}).get("weaknesses") or [] if isinstance(w, dict)]
+    scorecard = [r for r in (result.get("scorecard") or []) if isinstance(r, dict)]
     target = result.get("target") or {}
     tkey = (target.get("keyword"), target.get("category"))
-    plan_targets = (result.get("plan") or {}).get("priority_targets") or []
+    diagnosis, plan_targets = _planner_parts(result)
     attempts = result.get("attempts") or []
     last = attempts[-1] if attempts else {}
     patches = (last.get("patches") or {}).get("patches") or []
-    pages = result.get("competitor_pages") or []
+    page = result.get("competitor_page") or {}
+    evidence = result.get("evidence") or []
     pub = result.get("publish") or {}
 
+    status_md = STATUS_MD.get(result.get("status"), result.get("status") or "-")
+    rejected_n = f" · 반려 {result.get('rejections', 0)}회"
+    result_line = (status_md + rejected_n if result.get("status") == "rejected"
+                   else f"{status_md} (검수 {DECISION_MD.get(result.get('decision'), result.get('decision') or '-')}, "
+                        f"반려 {result.get('rejections', 0)}회)")
     lines = [f"# 주간 GEO 보고서 — {brand}" + (f" ({when})" if when else ""), "",
-             f"- **진행 결과**: {STATUS_MD.get(result.get('status'), result.get('status'))} "
-             f"(검수 {result.get('decision')}, 반려 {result.get('rejections', 0)}회)",
-             f"- **분석 표본**: 최근 ChatGPT 대화 {result.get('data_samples', 0)}세션"]
-    lines.append(f"- **이번 주 공략 구간**: `{target.get('keyword')} / {target.get('category')}`" if target
-                 else "- **이번 주 공략 구간**: 없음(진단 항목이 비어 있음)")
+             f"- **진행 결과**: {result_line}",
+             f"- **테스트 횟수**: 최근 ChatGPT 대화 {result.get('data_samples', 0)}회"]
+    lines.append(f"- **이번 주 공략 카테고리**: `{target.get('keyword')} / {target.get('category')}`" if target
+                 else "- **이번 주 공략 카테고리**: 없음(성적표에 테스트된 카테고리가 없음)")
 
     # ---- 1. 현재 성적표
     lines += ["", "## 1. 현재 성적표", "",
-              "| 키워드 | 카테고리 | 인용률 | 추천률 | 진단 원인 |", "| --- | --- | ---: | ---: | --- |"]
-    for w in weaknesses:
-        mark = "▶ " if tkey == (w.get("keyword"), w.get("category")) else ""
-        lines.append(f"| {mark}{w.get('keyword')} | {w.get('category')} | {_pct(w.get('citation_rate'))} | "
-                     f"{_pct(w.get('recommendation_rate'))} | "
-                     f"{CAUSE_MD.get(w.get('cause_type'), w.get('cause_type'))} |")
-    if not weaknesses:
-        lines.append("| – | – | – | – | 표본 없음 |")
+              "| 키워드 | 카테고리 | 테스트 횟수 | 인용률 | 추천률 | 이번 주 |",
+              "| --- | --- | ---: | ---: | ---: | --- |"]
+    for r in scorecard:
+        mark = "▶ 공략" if tkey == (r.get("keyword"), r.get("category")) else ""
+        lines.append(f"| {r.get('keyword')} | {r.get('category')} | {int(r.get('n') or 0)} | "
+                     f"{_pct(r.get('citation_rate'))} | {_pct(r.get('recommendation_rate'))} | {mark} |")
+    if not scorecard:
+        lines.append("| – | – | – | – | – | 테스트 없음 |")
     if target:
-        lines += ["", "▶ = 이번 주 공략 구간"]
+        lines += ["", "▶ = 이번 주 공략 카테고리"]
 
-    # ---- 2. 이번 주 진단 · 경쟁 비교 · 수정 · 검수
-    lines += ["", "## 2. 이번 주 진단 · 경쟁 비교 · 수정 · 검수", "", "### 2-1. 진단 모델 — 왜 이 카테고리인가"]
+    # ---- 2. 이번 주 작업 — 플래너 · 웹 서처 · 에디터 · 검수
+    lines += ["", "## 2. 이번 주 작업 — 플래너 · 웹 서처 · 에디터 · 검수", "",
+              "### 2-1. 플래너 (원인 진단 · 수정 목표)"]
     if target:
         intent_md = {"most_recommended": "추천형", "most_cited": "인용형"}.get(target.get("intent"),
                                                                        target.get("intent") or "-")
-        lines += [f"- **공략 구간**: `{target.get('keyword')} / {target.get('category')}` "
+        lines += [f"- **공략 카테고리**: `{target.get('keyword')} / {target.get('category')}` "
                   f"(질문 유형 {intent_md} · 근거 {target.get('intent_basis') or '-'})"]
         if target.get("target_question"):  # 그 카테고리 안에서 가장 약한 질문 1개
             qs = target.get("target_question_stats") or {}
             lines.append(f"- **공략 질문**: {target['target_question']} "
                          f"(인용 {_pct(qs.get('citation_rate'))}, 추천 {_pct(qs.get('recommendation_rate'))}, "
-                         f"n={qs.get('n', 0)})")
-        lines += [f"- **이유**: {target.get('rationale') or '-'}",
-                  f"- **진단 원인**: {CAUSE_MD.get(target.get('cause_type'), target.get('cause_type') or '-')}"]
-        if target.get("competitor_gap_summary"):
-            lines.append(f"- **경쟁 격차 진단**: {target['competitor_gap_summary']}")
+                         f"테스트 {int(qs.get('n') or 0)}회)")
+        lines.append(f"- **이유**: {target.get('rationale') or '-'}")
+        lines.append(f"- **진단 원인**: {CAUSE_MD.get(diagnosis.get('cause_type'), diagnosis.get('cause_type') or '-')}")
+        if diagnosis.get("diagnosis_summary"):
+            lines.append(f"- **진단 내용**: {diagnosis['diagnosis_summary']}")
         prev = result.get("previous_cycle") or {}
         if prev.get("summary"):
             lines.append(f"- **지난주 변경 효과(닫힌 피드백)**: {prev['summary']}")
+        if plan_targets:
+            for t in plan_targets:
+                lines.append(f"- **수정 목표**: `{t.get('file')}` · {MODE_MD.get(t.get('strategy_type'), t.get('strategy_type'))}")
+                if t.get("goal"):
+                    lines.append(f"  - 공략 목표(경쟁 페이지 대비 메울 격차): {t['goal']}")
     else:
-        lines.append("- 공략 구간을 정하지 못했습니다(진단 항목 없음).")
+        lines.append("- 공략 카테고리를 정하지 못했습니다(성적표 비어 있음).")
 
-    lines += ["", "### 2-2. 분석한 경쟁 페이지 — 이 구간 1등 페이지 1건"]
-    if pages:
-        for p in pages:
-            lines.append(f"- **{p.get('title') or p.get('url')}** — "
-                         f"{REASON_MD.get(p.get('selection_reason'), p.get('selection_reason') or '')}")
-            lines.append(f"  - URL: {p.get('url')}")
-            lines.append(f"  - 구조: {_stats_md(p.get('stats'))}")
-            if p.get("note"):
-                lines.append(f"  - 선정 사유: {p['note']}")
+    lines += ["", "### 2-2. 분석한 1등 경쟁 페이지"]
+    if page:
+        lines.append(f"- **{page.get('title') or page.get('url')}** — "
+                     f"{REASON_MD.get(page.get('selection_reason'), page.get('selection_reason') or '')}")
+        lines.append(f"  - URL: {page.get('url')}")
+        lines.append(f"  - 구조: {_stats_md(page.get('stats'))}")
+        if page.get("note"):
+            lines.append(f"  - 선정 사유: {page['note']}")
     else:
-        lines.append(f"- **경쟁 페이지 없음**: {result.get('competitor_note') or '이번 주 수집 데이터에서 이 구간의 경쟁 URL을 찾지 못했습니다.'}")
-        lines.append("  - 다른 카테고리 페이지로 대체하지 않고, 이번 주는 수집 데이터(경쟁사 패턴)만으로 수정했습니다.")
+        lines.append(f"- **경쟁 페이지 없음**: {result.get('competitor_note') or '이번 주 수집 데이터에서 이 카테고리의 경쟁 URL을 찾지 못했습니다.'}")
+        lines.append("  - 다른 카테고리 페이지로 대체하지 않고, 이번 주는 우리 페이지와 성적표만으로 수정했습니다.")
 
-    lines += ["", "### 2-3. 수정 모델 (전략/패치)"]
+    lines += ["", "### 2-3. 에디터 (수정 내역)"]
     if plan_targets:
         for t in plan_targets:
-            lines.append(f"- **모드**: {MODE_MD.get(t.get('strategy_type'), t.get('strategy_type'))} · **파일**: `{t.get('file')}`")
-            if t.get("goal"):
-                lines.append(f"  - 공략 목표(경쟁 페이지 대비 메울 격차): {t['goal']}")
+            lines.append(f"- **담당**: {MODE_MD.get(t.get('strategy_type'), t.get('strategy_type'))} · "
+                         f"**파일**: `{t.get('file')}`")
+        if result.get("web_search_skipped"):
+            lines.append("- **웹 서처**: 생략 — `html` 구조 수정만이라 외부 근거 검색을 하지 않음")
+        else:
+            ids = ", ".join(e.get("fact_id", "") for e in evidence) or "없음"
+            lines.append(f"- **웹 서처**: 외부 근거 {len(evidence)}건 수집({ids}) — 공식 채널·논문·의료기사에서 직접 열어 확인")
         for p in patches:
             lines.append(f"- **패치 근거 (`{p.get('file')}`)**: {(p.get('rationale') or p.get('reason') or '패치 생성').strip()}")
         if not patches:
@@ -216,9 +243,10 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
     else:
         lines.append("- 수정 대상 없음")
 
-    lines += ["", "### 2-4. 검수 모델 (게이트키퍼)",
-              f"- **판정**: {last.get('gate', {}).get('decision') or result.get('decision')} "
-              f"(반려 {result.get('rejections', 0)}회)", "- **검수 피드백**:", *_gate_feedback_md(attempts)]
+    gate_decision = last.get("gate", {}).get("decision") or result.get("decision") or "-"
+    lines += ["", "### 2-4. 검수 (Verifier)",
+              f"- **판정**: {DECISION_MD.get(gate_decision, gate_decision)} ({gate_decision}) · "
+              f"반려 {result.get('rejections', 0)}회", "- **검수 피드백**:", *_gate_feedback_md(attempts)]
 
     # ---- 3. 배포 기록
     lines += ["", "## 3. 배포 기록"]
@@ -236,20 +264,6 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
     else:
         lines.append("- 배포 기록 없음")
     return lines
-
-
-def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
-    """감사의 site_fact_mismatch를 진단 항목으로 바꾼다(LLM 미사용). 노출 지표가 아니라 사실 정합성 문제라
-    비율은 측정값이 아님(표본 0)을 summary에 명시한다."""
-    groups: dict[str, list[dict]] = {}
-    for f in findings:
-        if f["check"] == "site_fact_mismatch":
-            groups.setdefault(f["detail"].split(" ", 1)[0].rstrip(":"), []).append(f)
-    return [Weakness(keyword=brand, category=f"사실 정합성({key})", citation_rate=0.0, recommendation_rate=0.0,
-                     cause_type="content_gap",
-                     competitor_gap_summary="노출 지표 표본 없음(n=0, 수치 무의미). 온보딩 감사 결과: "
-                     + " / ".join(f"{x['file']}: {x['detail']}" for x in items)[:900])
-            for key, items in groups.items()]
 
 
 def _manual_items(config_dir: Path) -> dict:
@@ -350,7 +364,7 @@ def backup_queries(path: str | Path, dest_dir: str | Path | None = None, *, now:
 
 
 def previous_cycle_targets(trace_dir: str | Path | None, limit: int = 8) -> list[dict]:
-    """지난 주간 사이클에서 공략한 (keyword, category) 목록 — 최근 주가 앞. 이번 주 구간 선정의 동률 기준."""
+    """지난 주간 사이클에서 공략한 (keyword, category) 목록 — 최근 주가 앞. 이번 주 카테고리 선정의 동률 기준."""
     if not trace_dir:
         return []
     out: list[dict] = []
@@ -378,10 +392,10 @@ def _rate_of(summary: list[dict] | None, key: tuple[str, str]) -> dict | None:
 
 def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | None,
                           now: datetime | None = None) -> dict | None:
-    """직전 **배포된** 주간 사이클의 공략 구간을 이번 주 표본과 비교한다(닫힌 피드백 루프).
+    """직전 **배포된** 주간 사이클의 공략 카테고리를 이번 주 성적표와 비교한다(닫힌 피드백 루프).
 
     지난주에 무엇을(어느 카테고리·어떤 모드·어떤 파일) 고쳤고 그 뒤 인용률·추천률이 어떻게 움직였는지를
-    진단·플래너에게 넘겨, 같은 각도가 안 통했으면 모드·각도를 바꾸게 한다. `summary`는 이번 주 표본.
+    플래너에게 넘겨, 같은 각도가 안 통했으면 모드·각도를 바꾸게 한다. `summary`는 이번 주 성적표.
     """
     if not trace_dir:
         return None
@@ -396,9 +410,12 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
         if d.get("status") != "published" or not (t.get("keyword") and t.get("category")):
             continue
         key = (t["keyword"], t["category"])
-        before = _rate_of((d.get("diagnosis") or {}).get("weaknesses"), key) or {}
+        # 그때의 지표: 4단계 기록은 `scorecard`, 이전 기록은 `diagnosis.weaknesses` 에서 꺼낸다(호환)
+        before = (_rate_of(d.get("scorecard"), key)
+                  or _rate_of((d.get("diagnosis") or {}).get("weaknesses"), key)
+                  or {"citation_rate": t.get("citation_rate"), "recommendation_rate": t.get("recommendation_rate")})
         current = _rate_of(summary, key)
-        targets = (d.get("plan") or {}).get("priority_targets") or []
+        targets = ((d.get("planner") or {}).get("plan") or d.get("plan") or {}).get("priority_targets") or []
         modes = sorted({x.get("strategy_type") or "html" for x in targets})
         try:
             at = datetime.strptime(f.stem[6:], "%Y%m%d_%H%M%S").replace(tzinfo=KST)
@@ -418,10 +435,10 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
         else:
             effect = "flat"
         mode_md = "+".join(MODE_SHORT.get(m, m) for m in modes) or "-"
-        where = f"지난 사이클({at_md}" + (f", {days}일 전" if days is not None else "") + f")에서 `{t['keyword']} / {t['category']}`를 " \
+        where = f"지난 사이클({at_md}" + (f", {days}일 전" if days is not None else "") + f")에서 `{t['keyword']} / {t['category']}` 카테고리를 " \
                 f"{mode_md} 모드로 " + (", ".join(f"`{x.get('file')}`" for x in targets) or "(파일 없음)") + " 수정·배포함"
         if effect == "no_sample":
-            verdict = "이번 주 표본에 그 구간이 없어 효과를 확인할 수 없음"
+            verdict = "이번 주 테스트에 그 카테고리가 없어 효과를 확인할 수 없음"
         elif effect == "flat":
             verdict = (f"인용률 {_pct(before.get('citation_rate'))}→{_pct(current['citation_rate'])}, "
                        f"추천률 {_pct(before.get('recommendation_rate'))}→{_pct(current['recommendation_rate'])}로 변화 없음"
@@ -445,6 +462,14 @@ def _pct(v) -> str:
     return f"{float(v or 0) * 100:.1f}%"
 
 
+def _trace_page(page: dict | None) -> dict | None:
+    """실행 기록에 남길 경쟁 페이지 요약(본문 30,000자는 기록에 넣지 않는다 — 보고서에 쓰는 항목만)."""
+    if not page:
+        return None
+    keep = ("label", "selection_reason", "intent", "intent_basis", "clinic", "url", "domain", "title", "stats", "note")
+    return {k: page.get(k) for k in keep if page.get(k) not in (None, "", [], {})}
+
+
 class GeoPipeline:
     def __init__(self, *, llm, config_dir: str | Path, repo, publisher,
                  summary_provider: Callable[[], tuple[list[dict], list[dict]]] | None = None,
@@ -454,7 +479,7 @@ class GeoPipeline:
                  reports_dir: str | Path | None = None, page_fetcher=None):
         self.config_dir = Path(config_dir)
         self.repo, self.publisher, self.summary_provider = repo, publisher, summary_provider
-        self.window_provider = window_provider  # 분석 구간 표본 현황(수집 공백 포함) 기록용
+        self.window_provider = window_provider  # 주간 테스트 현황(수집 공백 포함) 기록용
         self.question_provider = question_provider  # 질문별 성적(선택) — 공략 카테고리 안 가장 약한 질문 정조준
         self.page_fetcher = page_fetcher  # 경쟁 페이지 fetcher(테스트·교체용, 기본 http_fetch)
         self.trace_dir = Path(trace_dir) if trace_dir else None
@@ -462,11 +487,11 @@ class GeoPipeline:
         self.strict_omission_check, self.max_rejections = strict_omission_check, max_rejections
         self.last_queries_backup: Path | None = None  # discover 직전 목록 백업 위치(로그·검토용)
         self.last_discover: dict[str, dict] = {}  # discover 키워드별 결과 요약(로그·테스트용)
-        self.query_agent = QueryDiscoveryAgent(llm)
-        self.diagnosis_agent = DiagnosisAgent(llm)
-        self.evidence_agent = EvidenceResearchAgent(llm)
-        self.orchestrator = OrchestratorAgent(llm)
-        self.strategy = StrategyAgent(llm)
+        self.query_agent = QueryDiscoveryAgent(llm)          # 월 1회 질문 탐색(선형 주간 경로 밖)
+        self.planner = PlannerAgent(llm)                     # Step 1: 원인 진단 + 수정 목표
+        self.web_searcher = WebSearcherAgent(llm)            # Step 2: content 일 때만 근거 수집
+        self.editor = EditorAgent(llm)                       # Step 3: 부분 diff 패치
+        self.verifier = VerifierAgent(llm)                   # Step 4: 독립 검수
 
     def _cfg(self, name: str) -> dict:
         return json.loads((self.config_dir / name).read_text(encoding="utf-8"))
@@ -576,90 +601,86 @@ class GeoPipeline:
                                     "questions": len(entry.get("questions") or {})}}
         log.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def _target_competitor_pages(self, patterns: list[dict] | None, segments: list[dict] | None,
-                                 own_domains: list[str], target: dict) -> tuple[list[dict], str]:
-        """이번 주 공략 구간 **하나**의 1등 경쟁 페이지 1건만 읽는다.
+    def _target_competitor_page(self, patterns: list[dict] | None, summary: list[dict] | None,
+                                own_domains: list[str], target: dict) -> tuple[dict | None, str]:
+        """이번 주 공략 카테고리 **하나**의 1등 경쟁 페이지 **1건만** 끝까지(본문 30,000자) 읽는다.
 
-        그 구간에 쓸 수 있는 URL이 없으면 다른 카테고리로 대체하지 않고 사유를 돌려준다(보고서에 그대로 적힌다).
+        그 카테고리에 쓸 수 있는 URL이 없으면 다른 카테고리로 대체하지 않고 사유를 돌려준다(보고서에 그대로 적힌다).
         """
         key = (target["keyword"], target["category"])
         pattern = next((p for p in patterns or [] if (p.get("keyword"), p.get("category")) == key), None)
         if pattern is None:
-            return [], f"이번 주 표본에 `{key[0]} / {key[1]}` 구간의 경쟁사 패턴이 없음"
-        chosen, notes = segment_targets(pattern, segments=segments, brand_domains=own_domains, per_segment=1)
+            return None, f"이번 주 테스트에 `{key[0]} / {key[1]}` 카테고리의 경쟁사 패턴이 없음"
+        chosen, notes = category_targets(pattern, summary=summary, brand_domains=own_domains, per_category=1)
         if not chosen:
-            reason = notes[0] if notes else "이 구간에서 인용된 URL 자체가 수집되지 않음"
-            return [], f"`{key[0]} / {key[1]}` 구간에 쓸 수 있는 경쟁 URL 없음 — {reason}"
-        pages = fetch_competitor_pages(targets=chosen, fetcher=self.page_fetcher)
+            reason = notes[0] if notes else "이 카테고리에서 인용된 URL 자체가 수집되지 않음"
+            return None, f"`{key[0]} / {key[1]}` 카테고리에 쓸 수 있는 경쟁 URL 없음 — {reason}"
+        pages = fetch_competitor_pages(targets=chosen, fetcher=self.page_fetcher, max_text=30000)
         if not pages:
-            return [], (f"`{key[0]} / {key[1]}` 구간 1등 페이지 {chosen[0]['url']} 본문을 가져오지 못함"
-                        f"(접속 실패·차단) — 경쟁 페이지 비교 없이 진행")
-        return pages, ""
+            return None, (f"`{key[0]} / {key[1]}` 카테고리 1등 페이지 {chosen[0]['url']} 본문을 가져오지 못함"
+                          f"(접속 실패·차단) — 경쟁 페이지 비교 없이 진행")
+        return pages[0], ""
 
     def weekly_cycle(self, audit_findings: list[dict] | None = None) -> dict:
+        """4단계 선형 주간 사이클: Step 0 선정·경쟁 페이지 → Planner → [Web Searcher] → Editor → Verifier → 배포."""
         profile, facts, rules = self._cfg("site_profile.json"), self._cfg("brand_facts.json"), self._cfg("edit_rules.json")
         summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
         window = self.window_provider() if self.window_provider else None
         question_stats = self.question_provider() if self.question_provider else []  # 질문별 성적(선택)
         previous = previous_cycle_result(self.trace_dir, summary)  # 지난주 수정의 효과(닫힌 피드백 루프)
-        print("[1/5] 성적표 진단 중...", flush=True)
+        if not summary and not audit_findings:
+            return {"status": "no_data", "data_window": window}
+
+        # ---- Step 0 (Python): 이번 주 공략 카테고리 1개 + 가장 약한 질문 1개
+        print("[1/6] 성적표에서 이번 주 공략 카테고리 선정 중...", flush=True)
         if previous:
             print(f"    지난 사이클 효과: {previous['summary']}", flush=True)
-        own_domains = list(profile.get("brand_domains") or []) or [profile.get("homepage_url") or ""]
-        own_pages = own_page_structures(self.repo, profile) if summary else []
-        queries_by_seg: dict[str, list[str]] = {}
-        if summary and (self.config_dir / "queries.json").exists():
-            for qs in self._cfg("queries.json"):
-                kw = qs.get("keyword", "")
-                for cat in qs.get("categories", []):
-                    queries_by_seg[f"{kw} / {cat.get('name', '')}"] = [q["main"] for q in cat.get("queries", [])]
-        # 진단은 성적표(요약·경쟁 패턴)만 보고 먼저 끝낸다 — 경쟁 페이지는 공략 구간을 정한 뒤 그 구간 것만 읽는다.
-        weaknesses = self.diagnosis_agent.run(
-            summary, competitors, queries_by_segment=queries_by_seg or None,
-            own_pages=own_pages or None, previous_cycle=previous, question_stats=question_stats or None,
-        ).weaknesses if summary else []
-        weaknesses += fact_weaknesses(audit_findings or [], profile["brand"])  # 사실 불일치는 항상 최우선 입력
-        diagnosis = Diagnosis(weaknesses=weaknesses)
-        if not summary and not weaknesses:
-            return {"status": "no_data", "data_window": window}
-        if not diagnosis.weaknesses:
-            return {"status": "no_weakness", "diagnosis": diagnosis.model_dump()}
-
-        print(f"[2/5] 이번 주 공략 카테고리 선정 중... (약점 {len(diagnosis.weaknesses)}건)", flush=True)
-        target = self.diagnosis_agent.select_target(diagnosis, summary=summary, patterns=competitors,
-                                                    previous_cycles=previous_cycle_targets(self.trace_dir),
-                                                    question_stats=question_stats or None)
-        if not target:  # 진단 항목이 비었으면(방어적) 공략 구간을 정할 수 없다
-            return {"status": "no_weakness", "diagnosis": diagnosis.model_dump()}
+        target = select_target_segment(summary, question_stats=question_stats or None,
+                                       competitor_patterns=competitors,
+                                       previous_cycles=previous_cycle_targets(self.trace_dir),
+                                       audit_findings=audit_findings, brand=profile["brand"])
+        if not target:  # 성적표·감사 모두 비었으면 공략 대상을 정할 수 없다
+            return {"status": "no_weakness", "scorecard": summary, "data_window": window}
         print(f"    이번 주 공략: {target['keyword']} / {target['category']} — {target['rationale']}", flush=True)
         if target.get("target_question"):
             print(f"    공략 질문: {target['target_question']}", flush=True)
-        comp_pages, comp_note = self._target_competitor_pages(competitors, summary, own_domains, target)
-        if comp_pages:
-            p = comp_pages[0]
-            print(f"    경쟁 페이지 1건 분석({p.get('selection_reason')}): {p.get('url')}", flush=True)
-        else:
-            print(f"    경쟁 페이지 없음: {comp_note}", flush=True)
-        briefs = [competitor_page_brief(p) for p in comp_pages]
 
-        print("[3/5] 오케스트레이터 플래닝 중...", flush=True)
-        plan_weaknesses = [w for w in diagnosis.weaknesses
-                           if (w.keyword, w.category) == (target["keyword"], target["category"])
-                           or w.category.startswith(FACT_CATEGORY_PREFIX)]
-        plan = self.orchestrator.plan(Diagnosis(weaknesses=plan_weaknesses), profile, facts, audit_findings,
-                                      target=target, competitor_pages=briefs, previous_cycle=previous)
+        # ---- Step 0 (Python): 그 카테고리의 1등 경쟁 페이지 1건만 끝까지 읽는다
+        print("[2/6] 이번 주 공략 카테고리의 1등 경쟁 페이지 1건 읽는 중...", flush=True)
+        own_domains = list(profile.get("brand_domains") or []) or [profile.get("homepage_url") or ""]
+        page, page_note = self._target_competitor_page(competitors, summary, own_domains, target)
+        if page:
+            print(f"    경쟁 페이지 1건 분석({page.get('selection_reason')}): {page.get('url')}", flush=True)
+        else:
+            print(f"    경쟁 페이지 없음: {page_note}", flush=True)
+
+        # ---- Step 1: Planner (원인 진단 + 수정 목표)
+        print("[3/6] 플래너 — 원인 진단·수정 목표 작성 중...", flush=True)
+        own_pages = own_page_structures(self.repo, profile)
+        planned: PlannerResult = self.planner.run(
+            summary=summary, target=target, competitor_page=page, own_pages=own_pages or None,
+            previous_cycle=previous, site_profile=profile, brand_facts=facts, audit_findings=audit_findings)
+        plan = planned.plan
         if not plan.priority_targets:
-            return {"status": "no_plan", "diagnosis": diagnosis.model_dump(), "target": target}
-        needs_evidence = any(t.strategy_type == "content" for t in plan.priority_targets)
-        evidences = []
-        if needs_evidence:
-            print(f"[4/5] 외부 근거 수집 중... (대상 {len(plan.priority_targets)}개)", flush=True)
-            evidences = self.evidence_agent.run(plan, weaknesses, profile["brand"],
-                                                cited_pages=[{k: p.get(k) for k in
-                                                              ("domain", "url", "title", "selection_reason", "snippet")}
-                                                             for p in comp_pages] or None)
-        else:  # 모든 대상이 html 모드 — 논문·기사 검색이 필요 없다(시간·구독 사용량 절약)
-            print("    html 모드 전용 → 외부 근거 검색 생략", flush=True)
+            print("    수정 목표 없음(수정 가능한 파일로 계획되지 않음)", flush=True)
+            result = {"status": "no_plan", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
+                      "scorecard": summary, "target": target, "previous_cycle": previous,
+                      "competitor_page": _trace_page(page), "competitor_note": page_note,
+                      "planner": planned.model_dump(), "decision": None, "rejections": 0, "attempts": [],
+                      "publish": None}
+            return self._finish(result, profile["brand"])
+
+        # ---- Step 2: Web Searcher (content 일 때만)
+        evidences: list[dict] = []
+        if any(t.strategy_type == "content" for t in plan.priority_targets):
+            print("[4/6] 웹 서처 — 외부 근거 수집 중...", flush=True)
+            evidences = self.web_searcher.run(
+                plan, target, profile["brand"],
+                cited_pages=[{k: page.get(k) for k in ("domain", "url", "title", "selection_reason", "snippet")}]
+                if page else None)
+            print(f"    근거 {len(evidences)}건 수집", flush=True)
+        else:  # html 구조 수정만 — 논문·기사 검색이 필요 없다(시간·구독 사용량 절약)
+            print("[4/6] 웹 서처 — html 모드 전용 → 웹 검색 생략", flush=True)
         effective_facts = {**facts, "facts": facts.get("facts", []) + evidences}
         if evidences:
             ev_ids = [e["fact_id"] for e in evidences]
@@ -667,29 +688,38 @@ class GeoPipeline:
                 if t.strategy_type == "content":
                     t.allowed_fact_ids = list(dict.fromkeys(t.allowed_fact_ids + ev_ids))
         files = {t.file: self.repo.read(t.file) or "" for t in plan.priority_targets}
-        print(f"[5/5] 전략 패치 생성·게이트키퍼 검수 중... ({', '.join(t.file for t in plan.priority_targets)})", flush=True)
-        rev = run_revision_loop(plan=plan, files=files, brand_facts=effective_facts, edit_rules=rules, site_profile=profile,
-                                strategy=self.strategy, orchestrator=self.orchestrator,
+
+        # ---- Step 3(Editor) → Step 4(Verifier): 반려되면 에디터가 고쳐 다시 낸다
+        print(f"[5/6] 에디터 패치 생성·검수 중... ({', '.join(t.file for t in plan.priority_targets)})", flush=True)
+        rev = run_revision_loop(plan=plan, files=files, brand_facts=effective_facts, edit_rules=rules,
+                                site_profile=profile, editor=self.editor, verifier=self.verifier,
                                 max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check,
-                                competitor_pages=briefs, target=target)
+                                competitor_page=page, target=target)
         print(f"    검수 완료: {rev.decision} (반려 {rev.rejections}회)", flush=True)
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
-                  "diagnosis": diagnosis.model_dump(), "target": target, "previous_cycle": previous,
-                  "competitor_pages": [{k: p.get(k) for k in
-                                        ("segment", "selection_reason", "intent", "clinic", "url", "title", "stats", "note")}
-                                       for p in comp_pages],
-                  "competitor_note": comp_note, "evidence_skipped": not needs_evidence,
-                  "plan": plan.model_dump(),
+                  "scorecard": summary, "target": target, "previous_cycle": previous,
+                  "competitor_page": _trace_page(page), "competitor_note": page_note,
+                  "planner": planned.model_dump(), "evidence": evidences, "web_search_skipped": not evidences,
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
-        if rev.decision == "PASS":  # 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).
+
+        # ---- Step 5 (Python Publisher): 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).
+        if rev.decision == "PASS":
+            print("[6/6] 배포 중...", flush=True)
             goals = "; ".join(t.goal for t in plan.priority_targets)[:120]
             pub = self.publisher.publish(rev.patched_files, f"geo: {goals}")
             status = "dry_run" if pub.mode == "dry_run" else ("published" if pub.ok else "publish_failed")
             result.update(status=status, publish=pub.to_dict())
-        if self.trace_dir:
-            self.trace_dir.mkdir(parents=True, exist_ok=True)
-            name = trace_name()
-            (self.trace_dir / name).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-            report_path = _write_weekly_report(self.trace_dir, name, result, profile["brand"])
-            result["report_path"] = str(report_path)
+        else:
+            print("[6/6] 배포하지 않음 — 검수 반려(사람 확인 필요)", flush=True)
+        return self._finish(result, profile["brand"])
+
+    def _finish(self, result: dict, brand: str) -> dict:
+        """실행 기록(cycle_*.json)과 주간 보고서(reports/weekly/<사이트>/*.md)를 남긴다."""
+        if not self.trace_dir:
+            return result
+        self.trace_dir.mkdir(parents=True, exist_ok=True)
+        name = trace_name()
+        (self.trace_dir / name).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_path = _write_weekly_report(self.trace_dir, name, result, brand)
+        result["report_path"] = str(report_path)
         return result

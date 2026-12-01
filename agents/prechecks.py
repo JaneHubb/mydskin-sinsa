@@ -1,4 +1,4 @@
-"""게이트키퍼용 Python 사전 체크(LLM 0토큰): 보호 파일 침범, 금지어, HTML 깨짐, 근거 인용, diff 적용."""
+"""검수(Verifier)용 Python 사전 체크(LLM 0토큰): 보호 파일 침범, 금지어, HTML 깨짐, 근거 인용, diff 적용."""
 from __future__ import annotations
 
 import difflib

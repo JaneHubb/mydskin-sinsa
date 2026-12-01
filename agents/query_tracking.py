@@ -461,7 +461,7 @@ def render_report(*, brand: str, keyword: str, month: str, categories: list[dict
     if not top:
         lines.append("- geo.db 수집 데이터 없음(이번 달은 후속 질문 입력 없이 진행)")
     else:
-        lines += ["| 후속 질문 | 횟수 | 대화 수 | 구간 |", "| --- | ---: | ---: | --- |"]
+        lines += ["| 후속 질문 | 횟수 | 테스트 횟수 | 키워드 · 카테고리 |", "| --- | ---: | ---: | --- |"]
         for s in top[:15]:
             lines.append(f"| {s.get('question')} | {s.get('count')} | {s.get('sessions', '-')} | {s.get('keyword', '')} {s.get('category', '')} |")
     return "\n".join(lines) + "\n"

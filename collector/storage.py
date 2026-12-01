@@ -268,7 +268,7 @@ def competitor_ranking(rows: list[dict], top: int = 5) -> dict[tuple[str, str], 
 
 def summarize(conn, since: str | None = None,
               brand_domains: list[str] | None = None) -> tuple[list[dict], list[dict]]:
-    """(keyword, category)별 세션 단위 지표와 경쟁사 노출 패턴. DiagnosisAgent 입력(대시보드와 같은 기준).
+    """(keyword, category)별 테스트 횟수 단위 지표와 경쟁사 노출 패턴. 플래너(Planner) 입력(대시보드와 같은 기준).
     수집이 빠진 날은 그냥 표본에서 빠질 뿐이며, 표본이 0이면 빈 목록을 돌려준다.
     top_competitors 는 기존 계약대로 [(병원, 세션 수), ...] 이지만 **순위 가중 점수 순**으로 정렬하고,
     top_competitors_ranked 에 score(1위 3점·2위 2점·3위 이하 1점 합)와 avg_rank(세션 평균 순위)를 함께 준다.
@@ -308,7 +308,7 @@ def question_stats(conn, since: str | None = None) -> list[dict]:
 
 
 def window_info(conn, since: str | None, until: str | None = None) -> dict:
-    """주간 분석 구간의 표본 현황(수집 공백 일수 포함)."""
+    """주간 분석 범위의 테스트 현황(수집 공백 일수 포함)."""
     from datetime import date, timedelta
 
     rows = _rows(conn, since)

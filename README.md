@@ -8,24 +8,26 @@ AI(ChatGPT)가 피부과 관련 질문에 답할 때 **마이디피부과 신사
 
 ## 1. 그림 순서대로 코드·프롬프트 바로 보기
 
-위 그림의 번호 순서대로 클릭하면 해당 단계의 **실제 파이썬 코드**와 **AI 프롬프트**를 바로 열어볼 수 있습니다.
+아래 표의 순서대로 클릭하면 해당 단계의 **실제 파이썬 코드**와 **AI 프롬프트**를 바로 열어볼 수 있습니다. 주간 수정 부분(Step 0~5)은 위 그림의 수정 단계를 4단계 선형 구조로 세분화한 것입니다.
 
 | 단계 | 그림 속 이름 | 하는 일 | 파이썬 코드 | AI 프롬프트 |
 |---|---|---|---|---|
 | **①** | **온보딩** (최초 1회) | 사이트 구조 읽고 수정 범위·팩트·금지규칙 세팅 | [`agents/onboarding.py`](agents/onboarding.py) | - |
 | **②** | **질문 탐색** (월 1회) | 웹 트렌드 + 지난달 GPT 후속 질문으로 기존 질문을 유지·추가·제거 (2달 규칙) | [`agents/query_discovery.py`](agents/query_discovery.py)<br>[`agents/query_tracking.py`](agents/query_tracking.py) | [`query_discovery.md`](agents/prompts/query_discovery.md) |
 | **③** | **자동 측정** (매시) | ChatGPT 브라우저로 질문·수집해 `geo.db` 적재 (모델 0회) | [`collector/gpt_runner.py`](collector/gpt_runner.py)<br>[`collector/storage.py`](collector/storage.py) | - |
-| **④** | **주간 진단** (주 1회) | 성적표(요약·경쟁 패턴·질문별 성적·지난 사이클 기록)로 **이번 주 공략 카테고리 1개**를 먼저 정하고, 그 안에서 **가장 약한 질문 1개(`target_question`)**를 정조준한 뒤, 그 구간의 **1등 페이지 하나만 끝까지**(소제목·표·FAQ·본문 최대 30,000자) 읽어 우리 페이지와 비교해 약점·격차를 도출 (URL이 없으면 다른 카테고리로 대체하지 않고 그 사실을 기록) | [`agents/diagnosis.py`](agents/diagnosis.py) | [`diagnosis.md`](agents/prompts/diagnosis.md) |
-| **⬆** | **오케스트레이터 ① 플래닝** | 공략 구간·공략 질문·1등 경쟁 페이지 구조·직전 사이클 전/후 지표를 보고 수정 파일·허용 팩트·담당(`html` vs `content`) 지정 | [`agents/orchestrator.py`](agents/orchestrator.py) | [`orchestrator_planning.md`](agents/prompts/orchestrator_planning.md) |
-| **➕** | *(플래닝이 `content` 배정 시만)* **외부 근거 수집** | 논문·의료기사·인용 출처·공식 채널 4곳(블로그·유튜브·Threads·인스타) 검색 (`html`만 있으면 생략) | [`agents/evidence.py`](agents/evidence.py) | [`evidence_research.md`](agents/prompts/evidence_research.md) |
-| **⑤** | **주간 수정 (수정 전략)** | 그 구간 1등 경쟁 페이지의 실제 구조(소제목·표·FAQ)를 받아, HTML 가독성(`html`) 또는 소식창·의료 콘텐츠(`content`) 패치 생성 | [`agents/strategy.py`](agents/strategy.py) | [`strategy_html.md`](agents/prompts/strategy_html.md)<br>[`strategy_content.md`](agents/prompts/strategy_content.md) |
-| **⬆** | **오케스트레이터 ② 검수** | 자기가 짠 계획 모른 채 원본/diff만 보고 과장·허위·비용공개 검사 (`FAIL` 시 최대 2회 반려) | [`agents/orchestrator.py`](agents/orchestrator.py)<br>[`agents/prechecks.py`](agents/prechecks.py) | [`orchestrator_gatekeeper.md`](agents/prompts/orchestrator_gatekeeper.md) |
-| **⑥** | **홈페이지 수정 반영** (`PASS` 후) | `re2omyd.com`(GitHub 푸시) · `sinsa`(카페24 SFTP `3822` + HTTP 200 확인) | [`deploy/publisher.py`](deploy/publisher.py)<br>[`deploy/git_repo.py`](deploy/git_repo.py) | - |
+| **Step 0** | **공략 카테고리 선정 · 1등 경쟁 페이지 1건 읽기** (주 1회 · Python, LLM 0회) | 성적표(`테스트 횟수`·인용률·추천률)·질문별 성적·지난 사이클·온보딩 감사만으로 **이번 주 공략 카테고리 1개**와 그 안의 **가장 약한 질문 1개(`target_question`)**를 정하고, 그 카테고리의 **1등 페이지 하나만 끝까지**(소제목·표·FAQ·본문 30,000자) 읽는다 (URL이 없으면 다른 카테고리로 대체하지 않고 그 사실을 기록) | [`agents/planner.py`](agents/planner.py) `select_target_segment`<br>[`agents/analysis.py`](agents/analysis.py) | - |
+| **Step 1** | **플래너 (Planner)** — 원인 진단 · 수정 목표 | 6종 입력(성적표 · 공략 카테고리 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 · 수정 가능 파일·팩트·감사)만 보고 **원인**(`geo_index`/`content_gap`)과 **수정 파일 1개·목표·허용 팩트·담당(`html` vs `content`)**을 한 번의 호출로 낸다 (예전의 진단 LLM 호출 + 오케스트레이터 플래닝을 하나로 합침) | [`agents/planner.py`](agents/planner.py) | [`planner.md`](agents/prompts/planner.md) |
+| **Step 2** | **웹 서처 (Web Searcher)** — 담당이 `content`일 때만 | 공식 채널 4곳(블로그·유튜브·Threads·인스타)·논문·의료기사·인용 페이지를 `WebSearch`로 찾고 `WebFetch`로 **직접 열어 확인한** 근거(`E001~`)만 모은다 (`html`만이면 통째로 생략) | [`agents/web_searcher.py`](agents/web_searcher.py) | [`web_searcher.md`](agents/prompts/web_searcher.md) |
+| **Step 3** | **에디터 (Editor)** | 1등 경쟁 페이지의 실제 구조(소제목·표·FAQ)를 참고해 **변경 30% 미만의 부분 diff 패치**를 만든다 — 구조·태그(`html`) 또는 의료 정보·소식(`content`). 문장·수치는 베끼지 않고 팩트만 쓴다 | [`agents/editor.py`](agents/editor.py) | [`editor_html.md`](agents/prompts/editor_html.md)<br>[`editor_content.md`](agents/prompts/editor_content.md) |
+| **Step 4** | **검수 (Verifier)** | 플래너·에디터 내용을 모른 채 원본/diff와 검증 팩트·정책만 대조해 과장·허위·비용공개를 검사 (`FAIL` 시 에디터가 고쳐 다시, 최대 2회 반려) | [`agents/verifier.py`](agents/verifier.py)<br>[`agents/prechecks.py`](agents/prechecks.py) | [`verifier.md`](agents/prompts/verifier.md) |
+| **Step 5** | **배포 (Publisher)** (`PASS` 후) | `re2omyd.com`(GitHub 푸시) · `sinsa`(카페24 SFTP `3822` + HTTP 200 확인) — Python 이 처리 | [`deploy/publisher.py`](deploy/publisher.py)<br>[`deploy/git_repo.py`](deploy/git_repo.py) | - |
 | **📊** | **대시보드 갱신** (매일 23:30) | 수집 DB 읽어 `reports/dashboard/index.html` 그래프 갱신 | [`collector/daily_sync.py`](collector/daily_sync.py)<br>[`dashboard/`](dashboard/) | - |
 
-> 위 4~6단계를 한 번에 묶어 돌리는 전체 오케스트레이션 코드는 [`agents/pipeline.py`](agents/pipeline.py), 터미널 실행 입구는 [`run.py`](run.py)입니다.
+> Step 0~5를 한 번에 묶어 돌리는 전체 오케스트레이션 코드는 [`agents/pipeline.py`](agents/pipeline.py), 터미널 실행 입구는 [`run.py`](run.py)입니다. 콘솔 로그도 `[1/6]`~`[6/6]` 순서로 어느 단계인지 그대로 보여 줍니다.
 >
-> 주간 보고서는 `reports/weekly/<사이트>/<YYYYMMDD_HHMMSS>.md`(대시보드에도 그대로 보임)로 떨어지며 형식이 고정입니다 — **1. 현재 성적표**(키워드·카테고리·인용률·추천률·진단 원인) → **2. 이번 주 진단·경쟁 비교·수정·검수**(2-1 진단 모델=공략 구간·공략 질문과 이유 / 2-2 분석한 경쟁 페이지=1등 페이지 제목·URL·구조 또는 미수집 사유 / 2-3 수정 모델=모드·파일·패치 근거 / 2-4 검수 모델=판정과 실제 반려 사유) → **3. 배포 기록**(커밋·성공 여부).
+> 주간 보고서는 `reports/weekly/<사이트>/<YYYYMMDD_HHMMSS>.md`(대시보드에도 그대로 보임)로 떨어지며 형식이 고정입니다 — **1. 현재 성적표**(키워드·카테고리·테스트 횟수·인용률·추천률) → **2. 이번 주 작업**(2-1 플래너=원인 진단·수정 목표 / 2-2 분석한 1등 경쟁 페이지=제목·URL·구조 또는 미수집 사유 / 2-3 에디터=담당·파일·웹 서처 근거·패치 근거 / 2-4 검수(Verifier)=판정과 실제 반려 사유) → **3. 배포 기록**(커밋·성공 여부).
+>
+> **용어 통일**: `카테고리`(예전 '구간/세그먼트') · `질문`(예전 '쿼리') · `테스트 횟수`(예전 '세션/표본(n)') · `키워드`(그대로). 프롬프트·주간 보고서·콘솔 로그가 같은 말을 씁니다.
 
 ---
 

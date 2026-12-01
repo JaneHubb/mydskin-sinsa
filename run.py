@@ -218,7 +218,7 @@ def main() -> None:
         since = storage.weekly_since(data / "traces", now)  # 최근 7일, 직전 주간 실행이 더 오래됐으면 그 이후 전부
 
         def _with_db(fn):
-            conn = storage.connect(data / "geo.db")  # 수집 전이면 빈 DB → 표본 0으로 진행
+            conn = storage.connect(data / "geo.db")  # 수집 전이면 빈 DB → 테스트 0회로 진행
             try:
                 return fn(conn)
             finally:
@@ -240,7 +240,7 @@ def main() -> None:
         r = pipe.weekly_cycle(audit)
         print(f"=== {site_id} ===")
         print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "data_window",
-                                                "target", "competitor_pages", "publish")},
+                                                "target", "competitor_page", "publish")},
                          ensure_ascii=False, indent=2))
 
 

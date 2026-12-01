@@ -79,21 +79,7 @@ class QueryDiscovery(_Strict):
     observed_topics: list[ObservedTopic] = []
 
 
-# 2. DiagnosisAgent
-class Weakness(_Strict):
-    keyword: str
-    category: str
-    citation_rate: float
-    recommendation_rate: float
-    cause_type: Literal["geo_index", "content_gap"]
-    competitor_gap_summary: str
-
-
-class Diagnosis(_Strict):
-    weaknesses: list[Weakness]
-
-
-# 3. OrchestratorAgent
+# 2. PlannerAgent (Step 0 은 agents/planner.py 의 select_target_segment — LLM 없음)
 class PriorityTarget(_Strict):
     file: str
     goal: str
@@ -103,6 +89,25 @@ class PriorityTarget(_Strict):
 
 class Plan(_Strict):
     priority_targets: list[PriorityTarget]
+
+
+class PlannerDiagnosis(_Strict):
+    """플래너의 원인 진단: 인용·추천이 안 되는 이유를 한 갈래로 정한다."""
+
+    cause_type: Literal["geo_index", "content_gap"]
+    diagnosis_summary: str
+
+
+class PlannerResult(_Strict):
+    """플래너 출력: 원인 진단 + 이번 주 수정 목표(파일 1개)."""
+
+    diagnosis: PlannerDiagnosis
+    plan: Plan
+
+    @field_validator("plan")
+    @classmethod
+    def _single_file(cls, v: Plan) -> Plan:
+        return Plan(priority_targets=v.priority_targets[:1])  # 한 주에 파일 1개 원칙
 
 
 class Violation(_Strict):
@@ -116,7 +121,7 @@ class GateDecision(_Strict):
     violations: list[Violation]
 
 
-# 4. StrategyAgent
+# 4. EditorAgent
 class Patch(_Strict):
     file: str
     diff: str
