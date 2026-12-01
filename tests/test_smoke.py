@@ -466,10 +466,11 @@ def test_claude_code_llm(monkeypatch):
     assert llm.last_meta["web_search_requests"] == 3 and llm.last_meta["web_search_queries"][1] == "리투오 가격"
     assert llm.calls_meta[0]["web_search_requests"] == 0
 
-    # 모델 미지정 → --model 생략, 다중 메시지는 한 프롬프트로 병합
+    # 모델 미지정 → 기본 opus 로 --model 이 붙는다, 다중 메시지는 한 프롬프트로 병합
     monkeypatch.delenv("CLAUDE_CLI_MODEL")
     bare = ClaudeCodeLLM()
-    assert "--model" not in bare.build_command("sys")
+    bcmd = bare.build_command("sys")
+    assert bare.model == "opus" and bcmd[bcmd.index("--model") + 1] == "opus"
     assert "<이전 응답>" in bare._prompt([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}])
 
     # 오류 처리
@@ -484,6 +485,22 @@ def test_claude_code_llm(monkeypatch):
     assert AnthropicLLM.__name__ == "AnthropicLLM"  # anthropic_api 백엔드는 SDK 지연 import라 여기서 생성하지 않음
     with pytest.raises(NotImplementedError):  # 도구 요청은 claude_cli 전용(조용히 무시하지 않음)
         AnthropicLLM.complete(object(), agent="q", system="s", messages=[], schema=PlannerResult, tools=["WebSearch"])
+
+
+# ---------------- 기본 모델: CLAUDE_CLI_MODEL 미설정 시 opus 고정 ----------------
+def test_claude_cli_default_model_is_opus(monkeypatch):
+    """`.env` 에 CLAUDE_CLI_MODEL 이 없어도 weekly·discover 는 opus 로 돈다."""
+    from agents.llm import ClaudeCodeLLM
+
+    monkeypatch.delenv("CLAUDE_CLI_MODEL", raising=False)
+    llm = ClaudeCodeLLM()
+    cmd = llm.build_command("sys")
+    assert llm.model == "opus" and cmd[cmd.index("--model") + 1] == "opus"
+    assert ClaudeCodeLLM(model="sonnet").model == "sonnet"  # 명시 인자가 우선
+    monkeypatch.setenv("CLAUDE_CLI_MODEL", "sonnet")
+    assert ClaudeCodeLLM().model == "sonnet"  # .env 지정도 우선
+    monkeypatch.setenv("CLAUDE_CLI_MODEL", "")
+    assert ClaudeCodeLLM().model == "opus"  # 빈 값은 기본 opus 로
 
 
 # ---------------- 근거 리서치 에이전트: 웹 검색·열기 도구 + 검색 필요 여부 자율 판단 ----------------
