@@ -179,6 +179,45 @@ def cited_urls_by_segment(rows: list[dict], brand_domains: list[str] | None = No
             for seg, items in agg.items()}
 
 
+def cited_urls_by_question(rows: list[dict], brand_domains: list[str] | None = None,
+                           max_urls: int = 8) -> dict[tuple[str, str, str], list[dict]]:
+    """(keyword, category, **question**)별로 그 질문의 답변이 실제로 인용한 URL을 집계한다.
+
+    같은 카테고리라도 질문마다 인용되는 페이지가 다르므로(가격 질문→가격표, 부작용 질문→논문),
+    공략 질문 하나의 1등 인용 페이지를 고를 수 있게 질문 단위로 따로 센다.
+    각 출처는 그 출처가 달린 턴의 질문에 귀속시키고(원문 JSON의 turn.question), 대화 세션 1회만 센다.
+    반환 항목은 `cited_urls_by_segment` 와 같다: url·domain·title·count·sections·questions·own.
+    """
+    meta: dict[str, tuple[str, str, str]] = {}  # raw_path → (keyword, category, run_id)
+    for r in rows:
+        rp = r.get("raw_path") or ""
+        if rp and rp not in meta:
+            meta[rp] = (r.get("keyword") or "", r.get("category") or "", r.get("run_id"))
+    agg: dict[tuple[str, str, str], dict[str, dict]] = {}
+    seen: dict[tuple[str, str, str], set[tuple[str, str]]] = {}
+    for rp, (kw, cat, rid) in meta.items():
+        for s in _turn_sources(rp):
+            q = (s.get("question") or "").strip()
+            if not q:
+                continue
+            seg = (kw, cat, q)
+            url = s["url"]
+            bucket = agg.setdefault(seg, {})
+            item = bucket.setdefault(url, {"url": url, "domain": _domain(url), "title": s["title"],
+                                           "count": 0, "sections": {}, "questions": [q],
+                                           "own": is_brand_url(url, brand_domains)})
+            if not item["title"] and s["title"]:
+                item["title"] = s["title"]
+            if s["section"]:
+                item["sections"][s["section"]] = item["sections"].get(s["section"], 0) + 1
+            used = seen.setdefault(seg, set())
+            if (rid, url) not in used:
+                used.add((rid, url))
+                item["count"] += 1
+    return {seg: sorted(items.values(), key=lambda u: (-u["count"], u["url"]))[:max_urls]
+            for seg, items in agg.items()}
+
+
 def top_suggested_followups(conn, since: str | None = None, keyword: str | None = None,
                             limit: int = 20) -> list[dict]:
     """수집 구간의 ChatGPT 후속 질문 제안(suggested_followups) 빈도 상위 목록.
@@ -234,24 +273,26 @@ def rank_points(rank: int | None) -> int:
     return max(4 - int(rank), 1)
 
 
-def competitor_ranking(rows: list[dict], top: int = 5) -> dict[tuple[str, str], list[dict]]:
-    """(keyword, category)별 경쟁사 순위 가중 집계.
+def _rank_competitors(rows: list[dict], key, top: int) -> dict[tuple, list[dict]]:
+    """행들을 `key(row)` 단위로 묶어 경쟁사 순위 가중 집계를 낸다(카테고리·질문 공용).
 
     competitors 는 답변의 추천 목록 순서(1번째가 1위)로 저장되고, 우리 브랜드 항목은 이미 빠져 있다.
     대화 세션마다 그 병원의 **가장 좋은 순위**를 잡아 1위 3점·2위 2점·3위 이하 1점으로 더한다.
     count 는 등장한 대화 세션 수, score 는 순위 가중 점수, avg_rank 는 세션 평균 순위다.
     정렬: 점수 → 등장 세션 수 → 이름(같은 이름이 여러 번 나와도 세션당 1번만 센다 — 'n'과 같은 분모).
     """
-    best: dict[tuple[str, str], dict[str, dict[str, int]]] = {}
+    best: dict[tuple, dict[str, dict[str, int]]] = {}
     for r in sorted(rows, key=lambda r: (r["ts"], r["turn_index"])):
-        seg = (r.get("keyword") or "", r.get("category") or "")
+        seg = key(r)
+        if seg is None:
+            continue
         sess = best.setdefault(seg, {})
         per_turn = sess.setdefault(r["run_id"], {})
         for i, raw in enumerate(r.get("competitors") or [], start=1):
             name = str(raw or "").strip()
             if name and (name not in per_turn or i < per_turn[name]):
                 per_turn[name] = i
-    out: dict[tuple[str, str], list[dict]] = {}
+    out: dict[tuple, list[dict]] = {}
     for seg, by_session in best.items():
         agg: dict[str, dict] = {}
         for ranks in by_session.values():
@@ -266,26 +307,64 @@ def competitor_ranking(rows: list[dict], top: int = 5) -> dict[tuple[str, str], 
     return out
 
 
+def competitor_ranking(rows: list[dict], top: int = 5) -> dict[tuple[str, str], list[dict]]:
+    """(keyword, category)별 경쟁사 순위 가중 집계(`_rank_competitors` 참고)."""
+    return _rank_competitors(rows, lambda r: (r.get("keyword") or "", r.get("category") or ""), top)
+
+
+def competitor_ranking_by_question(rows: list[dict], top: int = 5) -> dict[tuple[str, str, str], list[dict]]:
+    """(keyword, category, **question**)별 경쟁사 순위 가중 집계.
+
+    같은 카테고리라도 질문이 다르면 추천되는 병원이 다르므로, 공략 질문 하나의 1등 경쟁 병원을
+    카테고리 전체 순위와 섞지 않고 따로 낸다. 질문이 빈 행은 넣지 않는다.
+    """
+    def key(r):
+        q = str(r.get("question") or "").strip()
+        return (r.get("keyword") or "", r.get("category") or "", q) if q else None
+
+    return _rank_competitors(rows, key, top)
+
+
 def summarize(conn, since: str | None = None,
               brand_domains: list[str] | None = None) -> tuple[list[dict], list[dict]]:
     """(keyword, category)별 테스트 횟수 단위 지표와 경쟁사 노출 패턴. 플래너(Planner) 입력(대시보드와 같은 기준).
     수집이 빠진 날은 그냥 표본에서 빠질 뿐이며, 표본이 0이면 빈 목록을 돌려준다.
     top_competitors 는 기존 계약대로 [(병원, 세션 수), ...] 이지만 **순위 가중 점수 순**으로 정렬하고,
     top_competitors_ranked 에 score(1위 3점·2위 2점·3위 이하 1점 합)와 avg_rank(세션 평균 순위)를 함께 준다.
-    top_source_urls(raw_path 원문 기준 실제 인용 URL)는 세션 수 순이며, brand_domains 를 주면 own=True 로 표시한다."""
+    top_source_urls(raw_path 원문 기준 실제 인용 URL)는 세션 수 순이며, brand_domains 를 주면 own=True 로 표시한다.
+    `by_question` 은 같은 집계를 **공략 질문 단위**로 한 번 더 낸다(질문마다 1등 페이지·1등 추천 병원이 다르다).
+    """
     rows = _rows(conn, since)
     urls = cited_urls_by_segment(rows, brand_domains=brand_domains)
     ranked = competitor_ranking(rows)
+    q_urls = cited_urls_by_question(rows, brand_domains=brand_domains)
+    q_ranked = competitor_ranking_by_question(rows)
+    # 카테고리별로 등장한 질문 목록(질문 단위 URL·추천 집계의 키에서 모은다 — 후속 질문 턴도 포함)
+    q_by_seg: dict[tuple[str, str], set[str]] = {}
+    for q_kw, q_cat, q in list(q_urls) + list(q_ranked):
+        q_by_seg.setdefault((q_kw, q_cat), set()).add(q)
     summary, patterns = [], []
     for (kw, cat), ss in _group(sessions(rows), lambda s: (s["keyword"], s["category"])).items():
         summary.append({"keyword": kw, "category": cat, **_rates(ss)})
         top = ranked.get((kw, cat), [])
+        questions = {q for q in (str(s.get("question") or "").strip() for s in ss) if q}
+        questions |= q_by_seg.get((kw, cat), set())
+        by_question = []
+        for q in sorted(questions):
+            by_question.append({
+                "question": q,
+                "n": sum(1 for s in ss if str(s.get("question") or "").strip() == q),
+                "top_competitors": [(c["clinic"], c["count"]) for c in q_ranked.get((kw, cat, q), [])],
+                "top_competitors_ranked": q_ranked.get((kw, cat, q), []),
+                "top_source_urls": q_urls.get((kw, cat, q), [])[:5],
+            })
         patterns.append({
             "keyword": kw, "category": cat,
             "top_competitors": [(c["clinic"], c["count"]) for c in top],
             "top_competitors_ranked": top,
             "top_source_domains": Counter(d for s in ss for d in s["source_domains"]).most_common(5),
             "top_source_urls": urls.get((kw, cat), [])[:5],
+            "by_question": by_question,
         })
     return summary, patterns
 

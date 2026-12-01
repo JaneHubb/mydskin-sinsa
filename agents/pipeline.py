@@ -1,10 +1,12 @@
 """주간 개선 사이클 — 4단계 선형 구조: Planner → [Web Searcher] → Editor → Verifier → 배포.
 
-Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카테고리·질문을 고르고, 그 카테고리의 1등 경쟁
-페이지 1건만 읽는다 → Step 1 `Planner`(원인 진단 + 수정 목표 1개) → Step 2 `Web Searcher`(`content`일 때만 근거
-수집) → Step 3 `Editor`(부분 diff 패치) → Step 4 `Verifier`(독립 검수, 최대 2회 반려 루프) → Step 5 Python `Publisher`.
+Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카테고리·질문을 고르고, 그 **공략 질문에서 1등인
+경쟁 페이지** 1건만 읽는다(질문에 쌓인 페이지가 없을 때만 카테고리 1등으로 대체, `page_kind`로 clinic/reference 구분)
+→ Step 1 `Planner`(원인 진단 + 수정 목표 1개) → Step 2 `Web Searcher`(`content`일 때만 근거 수집 — 이미 받은
+`reference` 페이지는 바로 근거로 넘김) → Step 3 `Editor`(부분 diff 패치) → Step 4 `Verifier`(독립 검수, 최대 2회 반려 루프)
+→ Step 5 Python `Publisher`.
 
-에디터에게 줄 GEO 기법 후보는 Python(`agents/techniques.py`, AgentGEO·AutoGEO·Globe)이 담당·질문 유형·지난 사이클
+에디터에게 줄 GEO 기법 후보는 Python(`agents/editor_techniques.py`, AgentGEO·AutoGEO·Globe)이 담당·질문 유형·지난 사이클
 효과로 최대 3개까지 미리 걸러 넘기고, 에디터가 고른 기법 ID(`applied_techniques`)를 기록·보고서·다음 주 쿨다운에 쓴다.
 
 외부 의존은 모두 주입식(repo.read, publisher.publish, summary_provider)이라 논문 실험에서
@@ -20,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .analysis import category_targets, fetch_competitor_pages, own_page_structures
+from .planner_analysis import (category_targets, fetch_competitor_pages, own_page_structures,
+                               reference_page_for_searcher)
 from .editor import EditorAgent
 from .planner import PlannerAgent, select_target_segment
 from .prechecks import norm_path
@@ -28,7 +31,7 @@ from .query_discovery import QueryDiscoveryAgent
 from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, render_report,
                              save_history, update_history)
 from .schemas import Category, GateDecision, PatchSet, Plan, PlannerResult, Query, QuerySet, Violation
-from .techniques import technique_label
+from .editor_techniques import technique_label
 from .verifier import VerifierAgent
 from .web_searcher import WebSearcherAgent
 
@@ -128,6 +131,8 @@ STATUS_MD = {"published": "실제 반영 완료", "dry_run": "미리보기(미�
 MODE_MD = {"html": "구조·태그 보강(`html`) — 가독성·검색 노출", "content": "의료 정보·소식 보강(`content`)"}
 MODE_SHORT = {"html": "html(구조·태그 보강)", "content": "content(의료 정보 보강)"}
 DECISION_MD = {"PASS": "통과", "FAIL": "반려"}
+PAGE_KIND_MD = {"clinic": "병원 페이지(clinic) — 구조·레이아웃을 비교 대상으로 읽음",
+                "reference": "논문·의료기사(reference) — 의료 내용·근거를 확인해 인용할 출처로 읽음"}
 
 
 def _stats_md(stats: dict | None) -> str:
@@ -233,6 +238,13 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
         lines.append(f"- **{page.get('title') or page.get('url')}** — "
                      f"{REASON_MD.get(page.get('selection_reason'), page.get('selection_reason') or '')}")
         lines.append(f"  - URL: {page.get('url')}")
+        lines.append(f"  - 구분: {PAGE_KIND_MD.get(page.get('page_kind'), page.get('page_kind') or '병원 페이지(clinic)')}")
+        if page.get("selection_scope") == "question":
+            lines.append(f"  - 선정 범위: 공략 질문 \"{page.get('question')}\"에서 1등인 페이지")
+        elif target.get("target_question"):
+            lines.append(f"  - 선정 범위: 카테고리 1등 페이지 — 공략 질문 \"{target.get('target_question')}\"에 쌓인 경쟁 페이지가 없어 대체")
+        elif page.get("selection_scope") == "category":
+            lines.append("  - 선정 범위: 카테고리 1등 페이지")
         lines.append(f"  - 구조: {_stats_md(page.get('stats'))}")
         if page.get("note"):
             lines.append(f"  - 선정 사유: {page['note']}")
@@ -250,6 +262,13 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
         else:
             ids = ", ".join(e.get("fact_id", "") for e in evidence) or "없음"
             lines.append(f"- **웹 서처**: 외부 근거 {len(evidence)}건 수집({ids}) — 공식 채널·논문·의료기사에서 직접 열어 확인")
+            ref = result.get("reference_page") or {}
+            if ref.get("used"):
+                lines.append(f"- **참고 페이지 직접 사용**: {ref.get('title') or ref.get('url')} ({ref.get('url')}) — "
+                             "이미 받아 둔 본문을 근거로 쓰고 중복 웹 검색을 하지 않음")
+            elif ref:
+                lines.append(f"- **참고 페이지 본문 미확보**: {ref.get('url')} — {ref.get('reason') or '차단·reCAPTCHA'}"
+                             " → 평소처럼 웹 검색·열기로 근거 수집")
         for p in patches:
             lines.append(f"- **패치 근거 (`{p.get('file')}`)**: {(p.get('rationale') or p.get('reason') or '패치 생성').strip()}")
         applied = result.get("applied_techniques") or applied_technique_ids(patches)
@@ -488,7 +507,8 @@ def _trace_page(page: dict | None) -> dict | None:
     """실행 기록에 남길 경쟁 페이지 요약(본문 30,000자는 기록에 넣지 않는다 — 보고서에 쓰는 항목만)."""
     if not page:
         return None
-    keep = ("label", "selection_reason", "intent", "intent_basis", "clinic", "url", "domain", "title", "stats", "note")
+    keep = ("label", "selection_reason", "intent", "intent_basis", "clinic", "url", "domain", "title", "stats", "note",
+            "page_kind", "question", "selection_scope")
     return {k: page.get(k) for k in keep if page.get(k) not in (None, "", [], {})}
 
 
@@ -625,15 +645,18 @@ class GeoPipeline:
 
     def _target_competitor_page(self, patterns: list[dict] | None, summary: list[dict] | None,
                                 own_domains: list[str], target: dict) -> tuple[dict | None, str]:
-        """이번 주 공략 카테고리 **하나**의 1등 경쟁 페이지 **1건만** 끝까지(본문 30,000자) 읽는다.
+        """이번 주 공략 카테고리(가능하면 공략 질문) **하나**의 1등 경쟁 페이지 **1건만** 끝까지(본문 30,000자) 읽는다.
 
+        `target_question` 이 있으면 그 질문에서 1등인 페이지를 먼저 고르고, 그 질문에 쌓인 경쟁 URL이 없을 때만
+        카테고리 1등 페이지로 대체한다(선정 메모·`selection_scope`로 기록).
         그 카테고리에 쓸 수 있는 URL이 없으면 다른 카테고리로 대체하지 않고 사유를 돌려준다(보고서에 그대로 적힌다).
         """
         key = (target["keyword"], target["category"])
         pattern = next((p for p in patterns or [] if (p.get("keyword"), p.get("category")) == key), None)
         if pattern is None:
             return None, f"이번 주 테스트에 `{key[0]} / {key[1]}` 카테고리의 경쟁사 패턴이 없음"
-        chosen, notes = category_targets(pattern, summary=summary, brand_domains=own_domains, per_category=1)
+        chosen, notes = category_targets(pattern, summary=summary, brand_domains=own_domains, per_category=1,
+                                        target_question=target.get("target_question"))
         if not chosen:
             reason = notes[0] if notes else "이 카테고리에서 인용된 URL 자체가 수집되지 않음"
             return None, f"`{key[0]} / {key[1]}` 카테고리에 쓸 수 있는 경쟁 URL 없음 — {reason}"
@@ -672,7 +695,12 @@ class GeoPipeline:
         own_domains = list(profile.get("brand_domains") or []) or [profile.get("homepage_url") or ""]
         page, page_note = self._target_competitor_page(competitors, summary, own_domains, target)
         if page:
-            print(f"    경쟁 페이지 1건 분석({page.get('selection_reason')}): {page.get('url')}", flush=True)
+            print(f"    경쟁 페이지 1건 분석({page.get('selection_reason')}·{page.get('page_kind') or 'clinic'}): "
+                  f"{page.get('url')}", flush=True)
+            if page.get("selection_scope") == "question":
+                print(f"    공략 질문에서 1등인 페이지: {page.get('question')}", flush=True)
+            elif target.get("target_question"):
+                print("    공략 질문에 쌓인 경쟁 페이지가 없어 카테고리 1등 페이지로 대체", flush=True)
         else:
             print(f"    경쟁 페이지 없음: {page_note}", flush=True)
 
@@ -689,17 +717,26 @@ class GeoPipeline:
                       "scorecard": summary, "target": target, "previous_cycle": previous,
                       "competitor_page": _trace_page(page), "competitor_note": page_note,
                       "planner": planned.model_dump(), "decision": None, "rejections": 0, "attempts": [],
-                      "applied_techniques": [], "publish": None}
+                      "applied_techniques": [], "reference_page": None, "publish": None}
             return self._finish(result, profile["brand"])
 
         # ---- Step 2: Web Searcher (content 일 때만)
+        # 이미 받아 둔 `reference`(논문·기사) 페이지는 웹 서처에 그대로 넘겨 중복 검색 없이 근거로 쓴다.
+        ref_page = reference_page_for_searcher(page)
+        reference = ({"url": page.get("url"), "title": page.get("title"), "domain": page.get("domain"),
+                      "used": bool(ref_page),
+                      "reason": "" if ref_page else "이미 받은 본문이 300자 미만이거나 차단(reCAPTCHA) 화면이라 직접 근거로 쓰지 않음"}
+                     if page and page.get("page_kind") == "reference" else None)
         evidences: list[dict] = []
-        if any(t.strategy_type == "content" for t in plan.priority_targets):
+        content_mode = any(t.strategy_type == "content" for t in plan.priority_targets)
+        if content_mode:
             print("[4/6] 웹 서처 — 외부 근거 수집 중...", flush=True)
+            if ref_page:
+                print(f"    이미 받은 참고 페이지(논문·기사)를 직접 근거로 넘김: {ref_page['url']}", flush=True)
             evidences = self.web_searcher.run(
                 plan, target, profile["brand"],
                 cited_pages=[{k: page.get(k) for k in ("domain", "url", "title", "selection_reason", "snippet")}]
-                if page else None)
+                if page else None, reference_page=ref_page)
             print(f"    근거 {len(evidences)}건 수집", flush=True)
         else:  # html 구조 수정만 — 논문·기사 검색이 필요 없다(시간·구독 사용량 절약)
             print("[4/6] 웹 서처 — html 모드 전용 → 웹 검색 생략", flush=True)
@@ -724,7 +761,8 @@ class GeoPipeline:
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
                   "scorecard": summary, "target": target, "previous_cycle": previous,
                   "competitor_page": _trace_page(page), "competitor_note": page_note,
-                  "planner": planned.model_dump(), "evidence": evidences, "web_search_skipped": not evidences,
+                  "planner": planned.model_dump(), "evidence": evidences, "web_search_skipped": not content_mode,
+                  "reference_page": reference,
                   "applied_techniques": applied,
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
 

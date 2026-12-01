@@ -1,10 +1,11 @@
-"""Step 3(Editor) — 이번 주 공략 카테고리의 1등 경쟁 페이지 구조를 참고해 부분 diff 패치를 만든다.
+"""에디터(Editor) — 검수(Verifier)에 넘길 부분 diff 패치를 만드는 Step 3. 플래너가 정한 수정 목표 1개를,
+이번 주 공략 카테고리(질문)의 1등 경쟁 페이지 구조를 참고해 실제 파일 수정으로 옮긴다.
 
 담당(`strategy_type`)에 따라 프롬프트가 나뉜다.
 - `html`: 구조·태그 보강(`editor_html.md`) — 가독성·검색 노출
 - `content`: 의료 정보·소식 보강(`editor_content.md`) — 웹 서처가 모은 근거로 내용 보강
 
-논문 기반 GEO 기법은 Python(`agents/techniques.py`)이 먼저 좁힌다 — `strategy_type`·질문 유형(`target.intent`)·
+논문 기반 GEO 기법은 Python(`agents/editor_techniques.py`)이 먼저 좁힌다 — `strategy_type`·질문 유형(`target.intent`)·
 지난 사이클 효과(`Globe` 식 쿨다운)로 후보 최대 3개를 넘기고, 에디터는 그중 1~2개만 골라 적용한다
 (`Patch.applied_techniques`). 효과 없던 기법은 다음 주 후보에서 자동으로 빠진다.
 
@@ -17,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from .base import BaseAgent
 from .schemas import Patch, PatchSet, Plan, Violation
-from .techniques import select_candidate_techniques
+from .editor_techniques import select_candidate_techniques
 
 _KST = timezone(timedelta(hours=9))
 

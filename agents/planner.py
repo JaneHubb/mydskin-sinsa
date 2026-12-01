@@ -1,4 +1,5 @@
-"""Step 0(Python) + Step 1(Planner) — 이번 주 공략 카테고리·질문 선정과 원인 진단·수정 목표를 한 번에.
+"""플래너(Planner) — 주간 GEO 파이프라인의 Step 0·1. 파이프라인이 쓸 '이번 주 공략 카테고리·질문'과,
+에디터(Editor)가 그 파일 하나를 어떻게 고칠지 알려 줄 '원인 진단 + 수정 목표 1개'를 낸다.
 
 4단계 선형 구조(Planner → [Web Searcher] → Editor → Verifier)의 앞 두 단계다.
 
@@ -12,7 +13,7 @@
 """
 from __future__ import annotations
 
-from .analysis import _pct, classify_intent
+from .planner_analysis import _pct, classify_intent
 from .base import BaseAgent
 from .prechecks import is_editable, is_protected, norm_path
 from .schemas import Plan, PlannerResult, PriorityTarget
@@ -134,10 +135,18 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
     q = _weakest_question(question_stats, kw, cat)  # 카테고리 안 '가장 약한 질문' 하나를 정조준
     if q:
         qstats = {k: q[k] for k in ("n", "citation_rate", "recommendation_rate")}
+        qpat = next((x for x in (pattern or {}).get("by_question") or []
+                     if str(x.get("question") or "").strip() == q["question"]), None)
+        ranked_q = (qpat or {}).get("top_competitors_ranked") or []
+        q_extra = ""
+        if intent == "most_recommended" and ranked_q:  # 그 질문에서 실제 1등인 경쟁 병원(카테고리 순위와 다를 수 있다)
+            tq = ranked_q[0]
+            q_extra = (f" / 이 질문 1등 경쟁 병원 {tq.get('clinic')}"
+                       f"({tq.get('count')}회·순위 점수 {tq.get('score')}·평균 {tq.get('avg_rank')}위)")
         out.update(target_question=q["question"], target_question_stats=qstats,
                    rationale=f"{rationale} / 이 카테고리에서 가장 약한 질문: \"{q['question']}\" "
                              f"(인용 {_pct(q['citation_rate'])}·추천 {_pct(q['recommendation_rate'])}·"
-                             f"테스트 {q['n']}회)",
+                             f"테스트 {q['n']}회){q_extra}",
                    goal=f"{kw} / {cat} 카테고리(인용률 {_pct(cit)}·추천률 {_pct(rec)})의 질문 "
                         f"\"{q['question']}\"에 바로 답하도록 이번 주 1순위로 공략")
     return out

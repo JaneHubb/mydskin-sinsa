@@ -1,4 +1,4 @@
-"""논문 기반 GEO 수정 기법 풀 + Python 사전 필터링(`select_candidate_techniques`).
+"""Editor용 논문 기반 GEO 수정 기법 풀 및 사전 필터링(`select_candidate_techniques`).
 
 `AgentGEO` · `AutoGEO` · `Globe` 계열 연구가 실제로 노출 개선을 보고한 수정 기법을 `strategy_type`(html/content)
 단위로 고정 목록으로 가진다. 에디터(LLM)에게 매주 7개를 다 보여주면 매번 비슷한 기법을 골라 같은 각도가

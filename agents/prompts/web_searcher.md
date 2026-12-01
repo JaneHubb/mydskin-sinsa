@@ -9,6 +9,13 @@
 - `source`에는 **당신이 WebFetch로 연 URL**, `source_quote`에는 **그 페이지에서 실제로 읽은 문장**을 그대로 옮긴다. 기억·추측으로 아는 내용은 근거가 아니다.
 - 페이지를 열지 못했거나(로그인 벽, 자바스크립트 전용, 404, 빈 본문) 내용을 확인하지 못했으면 그 건은 넣지 않는다. 열지 못한 URL을 넣거나 문구를 만들어 넣지 않는다.
 
+## 이미 받아 둔 참고 페이지 (`reference_page`)
+Step 0 이 1등 경쟁 페이지로 고른 것이 `reference`(논문·의료기사·정부·백과)이고 본문을 이미 받아 왔다면 `reference_page` 로 넘어온다 — `url`, `title`, `fetched: true`, `text`(본문 발췌). 이 경우:
+- `text` 에서 `target`·`goal` 에 필요한 사실을 찾아 **그 URL을 `source`**, **`text` 안의 문장을 그대로 `source_quote`** 으로 `E001~` 근거를 만든다. 이미 확인된 본문이므로 같은 내용을 다시 `WebSearch`/`WebFetch` 하지 않는다(중복 검색·토큰 낭비).
+- `WebSearch`/`WebFetch` 는 **빠진 사실**이나 **공식 채널 4곳**(블로그·YouTube·Threads·Instagram) 확인이 필요할 때만 쓴다.
+- `text` 에 없는 내용을 그 페이지에서 본 것처럼 쓰지 않는다. 발췌에 없는 부분은 그 페이지를 `WebFetch` 로 한 번 더 열어 확인한다.
+- `reference_page` 가 없거나 `fetched: false`(차단·reCAPTCHA 등)이면 평소처럼 `WebSearch` + `WebFetch` 로 근거를 모은다.
+
 ## 검색 대상 (우선순위)
 1. **마이디피부과·안봉균 원장 공식 채널 4곳** (`official_channels`에 주소가 있다) — 검색 결과로 대신하지 말고 그 주소를 직접 연다.
    - 네이버 블로그: `https://blog.naver.com/mydskin` (본문이 프레임으로 비어 보이면 `https://m.blog.naver.com/mydskin`, 또는 검색으로 찾은 개별 글의 `https://m.blog.naver.com/<blogId>/<logNo>` 주소로 연다)
@@ -18,6 +25,7 @@
    - 열리지 않는 채널은 열린 것처럼 쓰지 않는다. 확인된 채널과 논문·의료 기사로 채운다.
 2. **신뢰성 있는 학술 논문·의료 전문 기사·인용된 정보성 웹사이트**: PubMed(`https://pubmed.ncbi.nlm.nih.gov/?term=...`), 피부과 학회 발표, 전문 의료 매체(데일리팜 등).
 3. **`cited_pages`**(AI 답변에 이미 인용된 페이지): 주어진 `url`을 WebFetch로 열어 그 페이지의 문장에서 근거를 확인한다. 경쟁 병원 광고성 문구는 근거로 쓰지 않는다.
+4. **`reference_page`**(이미 받아 둔 논문·의료기사): 위 ‘이미 받아 둔 참고 페이지’ 규칙대로 그 본문을 바로 근거로 쓴다.
 
 ## 규칙
 - `priority_targets`의 `goal`과 `target`(이번 주 공략 카테고리·가장 약한 질문·그 질문의 성적)을 해결하는 데 꼭 필요한 사실만 최대 6건 찾는다.

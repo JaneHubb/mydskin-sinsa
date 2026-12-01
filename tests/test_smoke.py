@@ -989,7 +989,7 @@ def test_cited_urls_from_raw_path_and_missing_files(tmp_path):
 
 def test_competitor_target_selection_by_intent():
     """질문이 인용용이면 가장 많이 인용된 상세 페이지, 추천용이면 추천된 병원의 페이지를 고른다."""
-    from agents.analysis import classify_intent, select_competitor_targets
+    from agents.planner_analysis import classify_intent, select_competitor_targets
 
     assert classify_intent("병원 추천")[0] == "most_recommended" and classify_intent("가격·비용")[0] == "most_cited"
     assert classify_intent("비교·선택")[0] == "most_cited" and classify_intent("정보 탐색")[0] == "most_cited"
@@ -1038,7 +1038,7 @@ def test_competitor_target_selection_by_intent():
 
 def test_full_page_structure_fetch(tmp_path):
     """루트 600자가 아니라 실제 상세 URL의 제목·h1~h4·표·FAQ·본문 전체를 뽑는다(EUC-KR 포함)."""
-    from agents.analysis import fetch_competitor_pages, parse_page_structure
+    from agents.planner_analysis import fetch_competitor_pages, parse_page_structure
 
     body = "피부 재생을 돕는 고분자 물질이 진피층에 작용합니다. " * 60
     html = ("<!doctype html><html lang='ko'><head><meta charset='euc-kr'>"
@@ -1104,7 +1104,7 @@ def test_full_page_structure_fetch(tmp_path):
     assert bpages[0]["read_url"] == "https://m.blog.naver.com/abc123/224110454549"
 
     # 우리 페이지도 같은 형식으로 파싱해 경쟁 페이지와 나란히 비교한다
-    from agents.analysis import own_page_structures
+    from agents.planner_analysis import own_page_structures
 
     class FakeRepo:
         def read(self, f):
@@ -1142,7 +1142,7 @@ def test_competitor_rank_weighted_ordering(tmp_path):
 
 def test_single_winner_per_category_targets():
     """카테고리마다 순위 가중 1등 병원의 페이지 하나만 — 2등 페이지로 채우지 않는다."""
-    from agents.analysis import select_competitor_targets
+    from agents.planner_analysis import select_competitor_targets
 
     patterns = [
         {"keyword": "re2o", "category": "병원 추천",
@@ -1168,7 +1168,7 @@ def test_single_winner_per_category_targets():
 
 def test_long_competitor_page_is_read_to_the_end():
     """8,000자 절단을 없앴다 — 긴 상세 페이지도 하단 문장까지, 목차 100·표 20·FAQ 30까지 남긴다."""
-    from agents.analysis import fetch_competitor_pages, parse_page_structure
+    from agents.planner_analysis import fetch_competitor_pages, parse_page_structure
 
     para = "리투오는 피부 재생을 돕는 고분자 물질입니다. " * 10          # 약 230자
     html = ("<!doctype html><html><head><title>A피부과 리투오</title></head><body><main><h1>리투오</h1>"
@@ -2391,7 +2391,7 @@ def test_daily_sync_reads_new_and_old_cycle_traces(tmp_path):
 # ---------------- 논문 기반 GEO 기법: Python 사전 필터링 + 적용 기록 (AgentGEO·AutoGEO·Globe) ----------------
 def test_select_candidate_techniques_by_strategy_intent_and_cooldown():
     """기법 후보는 담당(html/content)·질문 유형(intent)으로 걸러 최대 3개만 주고, 효과 없던 기법은 쿨다운한다."""
-    from agents.techniques import TECHNIQUES, select_candidate_techniques
+    from agents.editor_techniques import TECHNIQUES, select_candidate_techniques
 
     # html 담당: 인용형이면 원문에서 그대로 뽑아 쓸 수 있는 구조 기법이 먼저
     cited = select_candidate_techniques("html", "most_cited")
@@ -2464,3 +2464,239 @@ def test_applied_techniques_reach_editor_report_trace_and_next_week_cooldown(tmp
     strat2 = json.loads(llm2.calls_for("editor_html")[0]["messages"][0]["content"])
     assert "data_serialization" not in [t["id"] for t in strat2["candidate_techniques"]]
     assert r2["previous_cycle"]["applied_techniques"] == ["data_serialization"]
+
+
+# ---------------- 질문별 1등 경쟁 페이지 · clinic/reference 분기 ----------------
+Q_PRICE = "리투오 가격 얼마인가요?"
+Q_SIDE = "리투오 부작용 있나요?"
+Q_DISCOUNT = "리투오 할인 있나요?"
+Q_PRICE_URL = "https://a-clinic.example/re2o-price"
+Q_SIDE_URL = "https://b-clinic.example/re2o-side"
+
+
+def test_question_level_competitor_page_with_category_fallback():
+    """공략 질문이 있으면 그 질문에서 1등인 페이지를 먼저 고르고, 그 질문에 쌓인 페이지가 없을 때만 카테고리 1등으로 대체한다."""
+    from agents.planner_analysis import category_targets
+
+    # 같은 카테고리라도 질문마다 인용되는 페이지가 다르다: 가격 질문→가격 페이지 1회, 부작용 질문→부작용 페이지 2회
+    pattern = {
+        "keyword": "re2o", "category": "가격·비용",
+        "top_competitors": [["B피부과", 2], ["A피부과", 1]],
+        "top_competitors_ranked": [{"clinic": "B피부과", "count": 2, "score": 6, "avg_rank": 1.0},
+                                   {"clinic": "A피부과", "count": 1, "score": 3, "avg_rank": 1.0}],
+        "top_source_urls": [{"url": Q_SIDE_URL, "title": "B피부과 리투오 부작용", "count": 2},
+                            {"url": Q_PRICE_URL, "title": "A피부과 리투오 가격", "count": 1}],
+        "by_question": [
+            {"question": Q_PRICE, "n": 1, "top_competitors": [["A피부과", 1]],
+             "top_competitors_ranked": [{"clinic": "A피부과", "count": 1, "score": 3, "avg_rank": 1.0}],
+             "top_source_urls": [{"url": Q_PRICE_URL, "title": "A피부과 리투오 가격", "count": 1}]},
+            {"question": Q_SIDE, "n": 2, "top_competitors": [["B피부과", 2]],
+             "top_competitors_ranked": [{"clinic": "B피부과", "count": 2, "score": 6, "avg_rank": 1.0}],
+             "top_source_urls": [{"url": Q_SIDE_URL, "title": "B피부과 리투오 부작용", "count": 2}]},
+            {"question": Q_DISCOUNT, "n": 1, "top_competitors": [], "top_competitors_ranked": [],
+             "top_source_urls": [{"url": "https://re2omyd.com/re2o.html", "title": "리투오", "count": 1, "own": True}]},
+        ],
+    }
+    summary = [{"keyword": "re2o", "category": "가격·비용", "n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}]
+
+    # 1) 공략 질문의 1등 페이지 — 카테고리 1등(부작용 페이지)과 다르다
+    chosen, notes = category_targets(pattern, summary=summary, brand_domains=["re2omyd.com"], target_question=Q_PRICE)
+    assert [c["url"] for c in chosen] == [Q_PRICE_URL]
+    assert chosen[0]["selection_scope"] == "question" and chosen[0]["question"] == Q_PRICE
+    assert chosen[0]["page_kind"] == "clinic"
+    assert Q_PRICE in chosen[0]["note"] and notes == []
+
+    # 2) 공략 질문이 없으면 기존처럼 카테고리 1등 페이지
+    cat_only, _ = category_targets(pattern, summary=summary, brand_domains=["re2omyd.com"])
+    assert [c["url"] for c in cat_only] == [Q_SIDE_URL] and cat_only[0]["selection_scope"] == "category"
+
+    # 3) 그 질문에 쌓인 페이지가 우리 도메인뿐이면 카테고리 1등으로 대체하고 이유를 남긴다
+    fb, fb_notes = category_targets(pattern, summary=summary, brand_domains=["re2omyd.com"], target_question=Q_DISCOUNT)
+    assert [c["url"] for c in fb] == [Q_SIDE_URL] and fb[0]["selection_scope"] == "category"
+    assert any(Q_DISCOUNT in n and "대체" in n for n in fb_notes)
+
+    # 4) 질문 단위 집계 자체가 없는 질문도 같은 방식으로 대체한다
+    none_q, none_notes = category_targets(pattern, summary=summary, brand_domains=["re2omyd.com"],
+                                          target_question="리투오는 어떤 시술인가요?")
+    assert [c["url"] for c in none_q] == [Q_SIDE_URL]
+    assert any("질문 단위 집계가 아직 없어" in n for n in none_notes)
+
+
+def test_summarize_breaks_down_urls_and_competitors_by_question(tmp_path):
+    """`summarize` 가 카테고리 집계와 별도로 질문별 인용 URL·추천 병원 순위를 함께 낸다(공략 질문의 1등 선정 입력)."""
+    p1 = _raw_json(tmp_path / "raw" / "p1.json", "r1", "2026-11-18T10:00:00+09:00", "가격·비용", [
+        {"question": Q_PRICE, "sources": [{"url": Q_PRICE_URL, "title": "A피부과 가격", "section": "citation"}]},
+        {"question": Q_DISCOUNT, "sources": [{"url": "https://re2omyd.com/re2o.html", "title": "리투오", "section": "citation"}]},
+    ])
+    p2 = _raw_json(tmp_path / "raw" / "p2.json", "r2", "2026-11-19T10:00:00+09:00", "가격·비용", [
+        {"question": Q_SIDE, "sources": [{"url": Q_SIDE_URL, "title": "B피부과 부작용", "section": "citation"}]}])
+    p3 = _raw_json(tmp_path / "raw" / "p3.json", "r3", "2026-11-20T10:00:00+09:00", "가격·비용", [
+        {"question": Q_SIDE, "sources": [{"url": Q_SIDE_URL, "title": "B피부과 부작용", "section": "citation"}]}])
+    rows = [_row("r1", 0, "2026-11-18T10:00:00+09:00", cat="가격·비용", question=Q_PRICE,
+                 competitors=["A피부과"], raw_path=str(p1)),
+            _row("r1", 1, "2026-11-18T10:00:00+09:00", cat="가격·비용", question=Q_DISCOUNT, raw_path=str(p1)),
+            _row("r2", 0, "2026-11-19T10:00:00+09:00", cat="가격·비용", question=Q_SIDE,
+                 competitors=["B피부과", "C의원"], raw_path=str(p2)),
+            _row("r3", 0, "2026-11-20T10:00:00+09:00", cat="가격·비용", question=Q_SIDE,
+                 competitors=["C의원", "B피부과"], raw_path=str(p3))]
+    conn = storage.connect(tmp_path / "geo.db")
+    storage.insert_rows(conn, rows)
+    _summary, patterns = storage.summarize(conn, brand_domains=["re2omyd.com"])
+    p = patterns[0]
+
+    # 카테고리 집계는 그대로(부작용 페이지 2회가 1등)
+    assert p["top_source_urls"][0]["url"] == Q_SIDE_URL and p["top_source_urls"][0]["count"] == 2
+    by_q = {q["question"]: q for q in p["by_question"]}
+    assert set(by_q) == {Q_PRICE, Q_SIDE, Q_DISCOUNT}
+    # 질문별 1등 페이지 — 가격 질문은 가격 페이지, 부작용 질문은 부작용 페이지
+    assert by_q[Q_PRICE]["top_source_urls"][0]["url"] == Q_PRICE_URL and by_q[Q_PRICE]["n"] == 1
+    assert by_q[Q_SIDE]["top_source_urls"][0]["url"] == Q_SIDE_URL and by_q[Q_SIDE]["n"] == 2
+    # 질문별 추천 병원 순위 — 부작용 질문은 B피부과가 1위(2회 모두), C의원은 1회
+    assert by_q[Q_SIDE]["top_competitors_ranked"][0] == {"clinic": "B피부과", "count": 2, "score": 5, "avg_rank": 1.5}
+    assert [c[0] for c in by_q[Q_SIDE]["top_competitors"]] == ["B피부과", "C의원"]
+    assert by_q[Q_PRICE]["top_competitors_ranked"][0]["clinic"] == "A피부과"
+    assert by_q[Q_DISCOUNT]["top_source_urls"][0]["own"] is True
+    # 기존 키(카테고리 단위)는 그대로 유지된다
+    assert "top_competitors" in p and "top_source_domains" in p
+
+
+def test_weekly_cycle_reads_the_question_level_page(tmp_path):
+    """Step 0 은 공략 질문의 1등 페이지를 읽고, 그 사실(질문·범위)을 플래너·기록·보고서까지 넘긴다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    summary = [{"keyword": "re2o", "category": "가격·비용", "n": 8, "citation_rate": 0.0,
+                "recommendation_rate": 0.0, "mention_rate": 0.0}]
+    patterns = [{"keyword": "re2o", "category": "가격·비용", "top_competitors": [],
+                 "top_source_urls": [{"url": Q_SIDE_URL, "title": "B피부과 부작용", "count": 4}],
+                 "by_question": [
+                     {"question": Q_PRICE, "n": 4, "top_competitors": [], "top_competitors_ranked": [],
+                      "top_source_urls": [{"url": Q_PRICE_URL, "title": "A피부과 가격", "count": 1}]},
+                     {"question": Q_SIDE, "n": 2, "top_competitors": [], "top_competitors_ranked": [],
+                      "top_source_urls": [{"url": Q_SIDE_URL, "title": "B피부과 부작용", "count": 2}]}]}]
+    qstats = [{"keyword": "re2o", "category": "가격·비용", "question": Q_PRICE, "n": 4,
+               "citation_rate": 0.0, "recommendation_rate": 0.0},
+              {"keyword": "re2o", "category": "가격·비용", "question": Q_SIDE, "n": 2,
+               "citation_rate": 0.5, "recommendation_rate": 0.0}]
+    fetched: list[str] = []
+
+    def fetcher(url, timeout=6):
+        fetched.append(url)
+        return COMPETITOR_HTML.encode("utf-8"), "utf-8"
+
+    llm = _weekly_llm([HTML_TARGET])
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (summary, patterns), question_provider=lambda: qstats,
+                       page_fetcher=fetcher)
+    r = pipe.weekly_cycle([])
+
+    assert r["target"]["target_question"] == Q_PRICE            # 인용률 0%인 가격 질문이 가장 약하다
+    assert fetched == [Q_PRICE_URL]                             # 카테고리 1등(부작용 페이지)이 아니라 질문 1등
+    assert r["competitor_page"]["selection_scope"] == "question" and r["competitor_page"]["question"] == Q_PRICE
+    assert r["competitor_page"]["page_kind"] == "clinic"
+    plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
+    assert plan_call["competitor_page"]["selection_scope"] == "question"
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert f'- 선정 범위: 공략 질문 "{Q_PRICE}"에서 1등인 페이지' in md
+    assert "구분: 병원 페이지(clinic)" in md
+
+
+def test_page_kind_classifies_reference_and_clinic():
+    """논문·의료기사·정부·백과는 reference(의료 내용·근거 비교), 병원·블로그는 clinic(구조 비교)로 가른다."""
+    from agents.planner_analysis import classify_page_kind, reference_page_for_searcher
+
+    for url in ("https://pubmed.ncbi.nlm.nih.gov/12345678/", "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/",
+                "https://doi.org/10.1016/j.jdermsci.2026.01.001", "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1",
+                "https://www.medicaltimes.com/News/1", "https://www.kormedi.com/news/article/1",
+                "https://www.hidoc.co.kr/healthstory/news/1", "https://www.amc.seoul.kr/asan/healthinfo/1",
+                "https://ko.wikipedia.org/wiki/보툴리눔_독소", "https://namu.wiki/w/리투오",
+                "https://www.mfds.go.kr/brd/m_1/view.do", "https://www.hanyang.ac.kr/paper"):
+        assert classify_page_kind(url) == "reference", url
+    for url in (Q_PRICE_URL, "https://blog.naver.com/mydskin/1", "https://re2omyd.com/re2o.html",
+                "https://www.youtube.com/@Re2OBBA", "https://www.threads.com/@wilbedoc"):
+        assert classify_page_kind(url) == "clinic", url
+
+    def page(kind: str, text: str, **kv):
+        return {"url": Q_PRICE_URL, "domain": "a-clinic.example", "title": "t", "page_kind": kind,
+                "text": text, "stats": {"text_length": len(text)}, **kv}
+
+    paper = page("reference", "리투오는 진피 재생을 유도하는 고분자 물질이다. " * 30)
+    ref = reference_page_for_searcher(paper)
+    assert ref["url"] == Q_PRICE_URL and ref["fetched"] is True and ref["page_kind"] == "reference"
+    assert ref["text"].startswith("리투오는 진피 재생")
+    assert reference_page_for_searcher(page("clinic", paper["text"])) is None       # 병원 페이지는 직접 근거가 아니다
+    assert reference_page_for_searcher(page("reference", "짧은 본문")) is None       # 300자 미만 = 수집 실패
+    assert reference_page_for_searcher(page("reference", "Please verify you are human. reCAPTCHA " * 20)) is None
+    assert reference_page_for_searcher(None) is None
+
+
+PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/12345678/"
+PAPER_HTML = (
+    "<!doctype html><html lang='en'><head><title>Re2O in skin regeneration: a randomized trial</title></head><body><main>"
+    "<h1>Re2O in skin regeneration</h1><h2>Abstract</h2><p>Re2O is a biodegradable polymer that stimulates dermal "
+    "fibroblasts and increases collagen synthesis in the treated area.</p>"
+    "<h2>Safety</h2><p>Erythema and mild swelling resolved within 48 hours in most participants; downtime was short.</p>"
+    "<h2>Conclusion</h2><p>Re2O improved skin texture over 12 weeks with transient adverse events only.</p>"
+    + "<p>Participants were followed for 12 weeks after the final session of the treatment.</p>" * 12
+    + "</main></body></html>"
+)
+
+
+def test_reference_page_is_passed_to_web_searcher_without_extra_search(tmp_path):
+    """논문·기사(reference) 페이지를 이미 받았으면 그 본문을 웹 서처에 그대로 넘겨 E 근거의 출처로 쓴다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    summary = [{"keyword": "re2o", "category": "부작용·주의사항", "n": 5, "citation_rate": 0.0,
+                "recommendation_rate": 0.0, "mention_rate": 0.0}]
+    patterns = [{"keyword": "re2o", "category": "부작용·주의사항", "top_competitors": [],
+                 "top_source_urls": [{"url": PUBMED_URL, "title": "Re2O in skin regeneration", "count": 3}]}]
+    llm = _weekly_llm([{"file": "index.html", "goal": "논문 근거로 안전성·다운타임 안내 보강",
+                        "allowed_fact_ids": [], "strategy_type": "content"}],
+                      extra={"web_searcher": {"evidences": [{
+                          "fact_id": "E001", "type": "treatment", "key": "downtime",
+                          "value": "대부분 48시간 안에 홍조·부기가 가라앉음", "source": PUBMED_URL,
+                          "source_quote": "Erythema and mild swelling resolved within 48 hours",
+                          "source_kind": "paper"}]}})
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (summary, patterns),
+                       page_fetcher=lambda url, timeout=6: (PAPER_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+
+    assert r["competitor_page"]["page_kind"] == "reference" and r["competitor_page"]["url"] == PUBMED_URL
+    # 플래너는 이 페이지가 '근거 출처'임을 알고 진단한다
+    plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
+    assert plan_call["competitor_page"]["page_kind"] == "reference"
+    # 웹 서처는 이미 받은 본문을 그대로 받는다 — 다시 검색할 필요가 없다
+    call = llm.calls_for("web_searcher")[0]
+    payload = json.loads(call["messages"][0]["content"])
+    assert payload["reference_page"]["url"] == PUBMED_URL and payload["reference_page"]["fetched"] is True
+    assert "resolved within 48 hours" in payload["reference_page"]["text"]
+    assert set(call["tools"]) == {"WebSearch", "WebFetch"}       # 필요하면 공식 채널 확인용 도구는 그대로
+    assert r["reference_page"] == {"url": PUBMED_URL, "title": "Re2O in skin regeneration: a randomized trial",
+                                   "domain": "pubmed.ncbi.nlm.nih.gov", "used": True, "reason": ""}
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert "구분: 논문·의료기사(reference)" in md
+    assert "**참고 페이지 직접 사용**" in md and PUBMED_URL in md
+    assert [e["fact_id"] for e in r["evidence"]] == ["E001"]
+
+
+def test_blocked_reference_page_falls_back_to_normal_web_search(tmp_path):
+    """논문·기사 페이지가 reCAPTCHA·빈 본문으로 실패하면 넘기지 않고 평소처럼 웹 검색으로 근거를 모은다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    summary = [{"keyword": "re2o", "category": "부작용·주의사항", "n": 5, "citation_rate": 0.0,
+                "recommendation_rate": 0.0, "mention_rate": 0.0}]
+    patterns = [{"keyword": "re2o", "category": "부작용·주의사항", "top_competitors": [],
+                 "top_source_urls": [{"url": PUBMED_URL, "title": "Re2O trial", "count": 3}]}]
+    blocked = ("<html><head><title>Just a moment...</title></head><body>"
+               "<p>Enable JavaScript and cookies to continue</p><p>reCAPTCHA</p></body></html>")
+    llm = _weekly_llm([{"file": "index.html", "goal": "연구 근거 보강", "allowed_fact_ids": ["F001"],
+                        "strategy_type": "content"}],
+                      extra={"web_searcher": {"evidences": []}})
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (summary, patterns),
+                       page_fetcher=lambda url, timeout=6: (blocked.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+
+    assert r["competitor_page"]["page_kind"] == "reference"      # 페이지 종류는 그대로 기록
+    payload = json.loads(llm.calls_for("web_searcher")[0]["messages"][0]["content"])
+    assert "reference_page" not in payload                       # 차단된 본문은 넘기지 않는다
+    assert r["reference_page"]["used"] is False and "차단" in r["reference_page"]["reason"]
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert "**참고 페이지 본문 미확보**" in md and "웹 검색·열기로 근거 수집" in md

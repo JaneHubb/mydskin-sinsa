@@ -1,12 +1,16 @@
-"""페이지 원문 분석 도구 — LLM 없이 표준 파이썬으로만 동작한다(Step 0·에디터 입력 준비).
+"""Planner용 경쟁 페이지 선정·원문 구조 파싱 — LLM 없이 표준 파이썬으로만 동작한다(Step 0·에디터 입력 준비).
 
-주간 4단계 선형 구조에서 '이번 주 공략 카테고리'의 **1등 경쟁 페이지 1건**만 골라 끝까지 읽고,
-우리 페이지도 같은 형식으로 구조화해 플래너·에디터가 나란히 비교하게 한다.
-1) 선정(`category_targets`): 카테고리의 질문 의도(인용형=가장 많이 인용된 페이지 / 추천형=1순위로 추천된
-   병원 페이지)에 맞는 1등 페이지 하나를 고른다. 그 카테고리에 쓸 수 있는 URL이 없으면 다른 카테고리로
-   대체하지 않고 사유를 돌린다(보고서에 그대로 적힌다).
-2) 읽기(`fetch_competitor_pages`) → `parse_page_structure`: 제목·h1~h4 100개·표 20개·FAQ 30개·본문 30,000자.
-3) 우리 페이지(`own_page_structures`): 같은 형식으로 뽑아 격차를 구조로 비교한다.
+주간 4단계 선형 구조에서 '이번 주 공략 카테고리(가능하면 그 안의 공략 질문)'의 **1등 경쟁 페이지 1건**만 골라
+끝까지 읽고, 우리 페이지도 같은 형식으로 구조화해 플래너·에디터가 나란히 비교하게 한다.
+1) 선정(`category_targets`): `target_question` 이 있으면 그 질문에서 1등인 페이지를 먼저 고르고, 그 질문에 쌓인
+   경쟁 URL이 없을 때만 카테고리 1등 페이지로 대체한다(대체 사실을 메모에 남긴다). 의도도 함께 본다
+   (인용형=가장 많이 인용된 페이지 / 추천형=1순위로 추천된 병원 페이지). 쓸 수 있는 URL이 없으면 다른
+   카테고리로 대체하지 않고 사유를 돌린다(보고서에 그대로 적힌다).
+2) 구분(`classify_page_kind`): 고른 페이지가 병원 페이지(`clinic`)인지 논문·의료기사·정부·백과(`reference`)인지
+   가른다 — clinic 은 구조·레이아웃을, reference 는 의료 내용·근거를 비교한다.
+3) 읽기(`fetch_competitor_pages`) → `parse_page_structure`: 제목·h1~h4 100개·표 20개·FAQ 30개·본문 30,000자.
+4) 우리 페이지(`own_page_structures`): 같은 형식으로 뽑아 격차를 구조로 비교한다.
+5) 이미 받아 둔 `reference` 페이지는 `reference_page_for_searcher` 로 웹 서처에 바로 넘겨 중복 검색을 줄인다.
 """
 
 from __future__ import annotations
@@ -37,6 +41,32 @@ GENERIC_PORTALS = {
 _CLINIC_WORDS = re.compile(r"(clinic|derma|skin|hospital|피부과|의원|clinic)", re.I)
 _RANK_PREFIX = re.compile(r"^\s*\d+\s*(?:위|순위)?\s*[.)]?\s*")
 
+# '병원 페이지'가 아니라 '근거 자료'로 읽어야 하는 페이지 — 논문·의료기사·정부·백과.
+# 이런 페이지는 구조를 베끼는 대상이 아니라, 우리 페이지에 없는 의료 사실·기전·안전성 내용을 확인해 인용할 출처다.
+REFERENCE_DOMAINS = {
+    # 논문·학술
+    "pubmed.ncbi.nlm.nih.gov", "pmc.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov", "nlm.nih.gov", "doi.org",
+    "dailymed.nlm.nih.gov", "koreamed.org", "synapse.koreamed.org", "kci.go.kr", "riss.kr", "dbpia.co.kr",
+    "scholar.google.com", "arxiv.org", "nejm.org", "jamanetwork.com", "bmj.com", "thelancet.com",
+    "nature.com", "sciencedirect.com", "link.springer.com", "springer.com", "onlinelibrary.wiley.com",
+    "mdpi.com", "frontiersin.org", "journals.plos.org", "cochranelibrary.com",
+    # 의료 전문 매체·의학 정보 사이트
+    "medicaltimes.com", "kormedi.com", "hidoc.co.kr", "dailymedi.com", "medicalnews.co.kr", "doctorsnews.net",
+    "health.chosun.com", "healthline.com", "mayoclinic.org", "webmd.com", "msdmanuals.com", "medicalxpress.com",
+    # 정부·공공기관
+    "who.int", "cdc.gov", "nih.gov", "mfds.go.kr", "mohw.go.kr", "hira.or.kr", "kdca.go.kr",
+    "health.kdca.go.kr", "amc.seoul.kr",
+    # 백과
+    "namu.wiki", "wikipedia.org", "ko.wikipedia.org", "en.wikipedia.org",
+    # 뉴스
+    "news.naver.com", "n.news.naver.com", "yna.co.kr", "news.kbs.co.kr", "biz.chosun.com",
+}
+_REFERENCE_HOST_SUFFIXES = (".gov", ".go.kr", ".edu", ".ac.kr", ".edu.au")
+# 논문·기사를 대신하는 차단화면(수집 실패)을 걸러내는 표시.
+BLOCK_MARKERS = ("recaptcha", "captcha", "access denied", "403 forbidden", "just a moment",
+                 "attention required", "enable javascript and cookies", "cf-error", "cloudflare",
+                 "비정상적인 접근")
+
 
 def _norm_key(s: str) -> str:
     """비교용 정규화: NFKC·소문자·공백/구두점 제거. '1위 A피부과' → 'a피부과'."""
@@ -52,6 +82,41 @@ def _host(url: str) -> str:
 def _is_generic(url: str) -> bool:
     host = _host(url)
     return any(host == g or host.endswith("." + g) for g in GENERIC_PORTALS)
+
+
+def classify_page_kind(url: str, title: str = "") -> str:
+    """고른 경쟁 페이지의 종류: `reference`(논문·의료기사·정부·백과) 또는 `clinic`(병원·피부과 페이지).
+
+    `reference` 는 구조를 베낄 대상이 아니라 **확인해 인용할 근거 출처**다(프롬프트가 비교 기준을 바꾼다).
+    도메인·호스트로만 판단해 재현 가능하게 둔다(제목은 참고용으로만 받는다).
+    """
+    host = _host(url)
+    if not host:
+        return "clinic"
+    if any(host == d or host.endswith("." + d) for d in REFERENCE_DOMAINS):
+        return "reference"
+    if host.endswith(_REFERENCE_HOST_SUFFIXES) or "pubmed" in host or "doi.org" in host:
+        return "reference"
+    return "clinic"
+
+
+def reference_page_for_searcher(page: dict | None, min_chars: int = 300,
+                                max_text: int = 6000) -> dict | None:
+    """이미 받아 둔 `reference`(논문·기사) 페이지를 웹 서처가 바로 근거로 쓸 수 있는 형태로 돌린다.
+
+    조건: `page_kind == "reference"` 이고 본문이 `min_chars`자 이상이며, reCAPTCHA·403 같은 차단화면이 아님.
+    하나라도 어긋나면 None — 파이프라인은 평소처럼 `WebSearch` + `WebFetch` 로 근거를 모은다.
+    """
+    if not page or page.get("page_kind") != "reference":
+        return None
+    text = str(page.get("text") or "").strip()
+    if len(text) < min_chars:
+        return None
+    if any(m in f"{page.get('title') or ''} {text}".casefold() for m in BLOCK_MARKERS):
+        return None
+    return {"url": page.get("url", ""), "domain": page.get("domain", ""), "title": page.get("title", ""),
+            "page_kind": "reference", "fetched": True, "text": text[:max_text],
+            "stats": page.get("stats") or {}, "selection_scope": page.get("selection_scope", "category")}
 
 
 def classify_intent(category: str, summary_row: dict | None = None,
@@ -159,6 +224,8 @@ def _select_for_category(pattern: dict, summary_row: dict | None,
                            "note": "이 카테고리에서 가장 많이 인용된 상세 페이지"})
         if pattern.get("top_source_urls") and not urls:
             notes.append("이 카테고리의 인용 URL이 모두 우리 도메인이라 분석할 경쟁 페이지가 없음")
+    for c in chosen:  # 병원 페이지(clinic)인지 논문·기사(reference)인지 — 비교 기준이 달라진다
+        c["page_kind"] = classify_page_kind(c.get("url", ""), c.get("title") or "")
     return chosen, notes
 
 
@@ -178,15 +245,54 @@ def _pct(v: float | None) -> str:
     return f"{float(v or 0) * 100:.1f}%"
 
 
+def _question_pattern(pattern: dict, question: str) -> dict | None:
+    """카테고리 패턴의 `by_question` 에서 그 질문 하나만 떼어낸 pattern 모양의 dict.
+
+    질문이 집계에 없으면 None — 호출부는 카테고리 단위로 대체하고 그 사실을 남긴다.
+    """
+    for q in pattern.get("by_question") or []:
+        if str(q.get("question") or "").strip() == question:
+            return {"keyword": pattern.get("keyword"), "category": pattern.get("category"),
+                    "top_competitors": q.get("top_competitors") or [],
+                    "top_competitors_ranked": q.get("top_competitors_ranked") or [],
+                    "top_source_urls": q.get("top_source_urls") or [], "by_question": []}
+    return None
+
+
 def category_targets(pattern: dict, summary: list[dict] | None = None, brand_domains: list[str] | None = None,
-                     per_category: int = 1) -> tuple[list[dict], list[str]]:
+                     per_category: int = 1, target_question: str | None = None) -> tuple[list[dict], list[str]]:
     """카테고리(pattern) **1개**에 대한 분석 대상과 선정 메모. 주간 파이프라인이 '이번 주 공략 카테고리'에만 쓴다.
 
+    `target_question` 이 있으면 **그 질문에서 1등인 페이지**를 먼저 고른다(질문마다 인용·추천되는 페이지가 다르다).
+    그 질문에 쌓인 경쟁 URL이 없거나 모두 우리 도메인이면 카테고리 1등 페이지로 대체하고, 대체했다는 사실을
+    메모리·`selection_scope="category"` 로 남긴다(보고서에 그대로 적힌다).
     반환: (선정된 대상 목록, 메모 목록). 대상이 없으면 메모에 이유(우리 도메인뿐·추천 병원 페이지 미수집 등)가 남는다.
     """
     rates = {(s.get("keyword"), s.get("category")): s for s in (summary or [])}
-    chosen, notes = _select_for_category(pattern, rates.get((pattern.get("keyword"), pattern.get("category"))),
-                                        brand_domains, per_category)
+    seg_row = rates.get((pattern.get("keyword"), pattern.get("category")))
+    question = str(target_question or "").strip()
+    chosen: list[dict] = []
+    notes: list[str] = []
+    if question:
+        qpat = _question_pattern(pattern, question)
+        qchosen, qnotes = (_select_for_category(qpat, seg_row, brand_domains, per_category)
+                           if qpat else ([], []))
+        if qchosen:
+            for c in qchosen:
+                c.update(question=question, selection_scope="question",
+                         note=f"공략 질문 \"{question}\"에서 1등인 페이지 — {c.get('note', '')}".strip(" —"))
+            chosen, notes = qchosen, qnotes
+        else:
+            chosen, notes = _select_for_category(pattern, seg_row, brand_domains, per_category)
+            for c in chosen:
+                c.update(question="", selection_scope="category")
+            why = (f"공략 질문 \"{question}\"에 인용·추천된 경쟁 페이지가 수집되지 않아" if qpat
+                   else f"공략 질문 \"{question}\"의 질문 단위 집계가 아직 없어")
+            notes = [f"{why} 카테고리 1등 페이지로 대체(질문 단위 선정 실패)", *qnotes, *notes]
+    else:
+        chosen, notes = _select_for_category(pattern, seg_row, brand_domains, per_category)
+        for c in chosen:
+            c.update(question="", selection_scope="category")
     if chosen and notes:
         chosen[0] = {**chosen[0], "category_notes": notes}
     return chosen, notes
@@ -531,10 +637,11 @@ def fetch_competitor_pages(competitor_patterns: list[dict] | None = None, exclud
             continue
         page = parse_page_structure(decode_html(data, charset), url, max_text=max_text)
         keep = ("label", "selection_reason", "intent", "intent_basis", "clinic", "note",
-                "count", "category_notes", "sections", "questions")
+                "count", "category_notes", "sections", "questions", "question", "selection_scope", "page_kind")
+        kind = t.get("page_kind") or classify_page_kind(url, page["title"] or (t.get("title") or ""))
         pages.append({**page, **{k: t[k] for k in keep if k in t},
                       "url": url, "domain": page["domain"] or t.get("domain", ""),
-                      "title": page["title"] or (t.get("title") or ""),
+                      "title": page["title"] or (t.get("title") or ""), "page_kind": kind,
                       **({'read_url': read} if read != url else {})})
     return pages
 
@@ -546,7 +653,7 @@ def competitor_page_brief(page: dict, max_text: int = 4000) -> dict:
     매 호출에 다시 넣어 토큰을 쓰지 않게 한다.
     """
     keep = ("label", "selection_reason", "intent", "intent_basis", "clinic", "note", "url", "domain",
-            "title", "description", "stats", "blocks")
+            "title", "description", "stats", "blocks", "page_kind", "question", "selection_scope")
     brief = {k: page[k] for k in keep if page.get(k) not in (None, "", [], {})}
     if page.get("headings"):
         brief["headings"] = [h.get("text") if isinstance(h, dict) else h for h in page["headings"][:40]]

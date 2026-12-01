@@ -127,7 +127,7 @@ class Patch(_Strict):
     diff: str
     cited_fact_ids: list[str]
     rationale: str
-    # 이번 패치에 적용한 GEO 기법 ID(`agents/techniques.py`의 후보 중 1~2개). 예전 기록 호환을 위해 기본 빈 목록.
+    # 이번 패치에 적용한 GEO 기법 ID(`agents/editor_techniques.py`의 후보 중 1~2개). 예전 기록 호환을 위해 기본 빈 목록.
     applied_techniques: list[str] = Field(default_factory=list)
 
 
