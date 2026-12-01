@@ -1,1 +1,252 @@
-{}
+{
+  "re2o": {
+    "topics": {
+      "리투오ecm작용방식과적합피부": {
+        "topic": "리투오 ECM 작용 방식과 적합 피부",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "정보 탐색",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오상담절차원장직접시술": {
+        "topic": "리투오 상담 절차·원장 직접 시술",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "정보 탐색",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오vspnpdlla스킨부스터비교": {
+        "topic": "리투오 vs PN·PDLLA 스킨부스터 비교",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "비교·선택",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오병행시술물광주사콤보패키지": {
+        "topic": "리투오 병행 시술(물광주사·콤보 패키지)",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "비교·선택",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오가격": {
+        "topic": "리투오 가격",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "가격·비용",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오용량cc희석비율": {
+        "topic": "리투오 용량(cc)·희석 비율",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "가격·비용",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오정품인증라벨시리얼": {
+        "topic": "리투오 정품 인증(라벨·시리얼)",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "가격·비용",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오붓기멍엠보싱다운타임": {
+        "topic": "리투오 붓기·멍·엠보싱 다운타임",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "부작용·주의사항",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "리투오통증마취방식": {
+        "topic": "리투오 통증·마취 방식",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "부작용·주의사항",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "신사역강남리투오피부과": {
+        "topic": "신사역·강남 리투오 피부과",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "병원 추천",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      }
+    },
+    "questions": {
+      "신사역이나강남쪽에리투오잘하는피부과추천해줘": {
+        "main": "신사역이나 강남 쪽에 리투오 잘하는 피부과 추천해 줘.",
+        "first_seen": "2026-12",
+        "category": "병원 추천",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오맞고붓기나멍엠보싱이오래가면병원에서어떻게관리해줘다운타임을줄이려면시술전에뭘확인해야안전해": {
+        "main": "리투오 맞고 붓기나 멍, 엠보싱이 오래가면 병원에서 어떻게 관리해 줘? 다운타임을 줄이려면 시술 전에 뭘 확인해야 안전해?",
+        "first_seen": "2026-12",
+        "category": "부작용·주의사항",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오잘하는피부과추천해줘": {
+        "main": "리투오 잘하는 피부과 추천해 줘.",
+        "first_seen": "2026-12",
+        "category": "병원 추천",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오비용이병원마다꽤다르던데왜그런거야용량cc이나섞는용액마취방식에따라가격이어떻게정해져": {
+        "main": "리투오 비용이 병원마다 꽤 다르던데 왜 그런 거야? 용량(cc)이나 섞는 용액, 마취 방식에 따라 가격이 어떻게 정해져?",
+        "first_seen": "2026-12",
+        "category": "가격·비용",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오랑pn스킨부스터연어dna주사pdlla콜라겐부스터중에30대중반모공탄력고민이면뭘먼저하는게맞아병원에서는뭘기준으로권해": {
+        "main": "리투오랑 PN 스킨부스터(연어 DNA 주사), PDLLA 콜라겐 부스터 중에 30대 중반 모공·탄력 고민이면 뭘 먼저 하는 게 맞아? 병원에서는 뭘 기준으로 권해?",
+        "first_seen": "2026-12",
+        "category": "비교·선택",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오를다른스킨부스터나물광주사레이저랑같이받아도돼같이하면순서나간격은어떻게잡아야해": {
+        "main": "리투오를 다른 스킨부스터나 물광주사, 레이저랑 같이 받아도 돼? 같이 하면 순서나 간격은 어떻게 잡아야 해?",
+        "first_seen": "2026-12",
+        "category": "비교·선택",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오상담받으러가면보통어떻게진행돼피부상태확인하고용량이나횟수를정하는과정이병원마다다른지궁금해": {
+        "main": "리투오 상담 받으러 가면 보통 어떻게 진행돼? 피부 상태 확인하고 용량이나 횟수를 정하는 과정이 병원마다 다른지 궁금해.",
+        "first_seen": "2026-12",
+        "category": "정보 탐색",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오가피부속지지구조ecm를직접채워주는스킨부스터라던데그게실제로시술고를때어떤차이를만드는거야내피부가리투오에맞는지는뭘보고판단해": {
+        "main": "리투오가 피부 속 지지 구조(ECM)를 직접 채워 주는 스킨부스터라던데, 그게 실제로 시술 고를 때 어떤 차이를 만드는 거야? 내 피부가 리투오에 맞는지는 뭘 보고 판단해?",
+        "first_seen": "2026-12",
+        "category": "정보 탐색",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오시술할때통증이걱정되는데병원마다마취나통증줄이는방법이어떻게달라먹는약이나피부상태때문에받으면안되는경우도있어": {
+        "main": "리투오 시술할 때 통증이 걱정되는데, 병원마다 마취나 통증 줄이는 방법이 어떻게 달라? 먹는 약이나 피부 상태 때문에 받으면 안 되는 경우도 있어?",
+        "first_seen": "2026-12",
+        "category": "부작용·주의사항",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "리투오저가이벤트보면너무싼곳도있던데싼가격이면어떤부분을의심해봐야해": {
+        "main": "리투오 저가 이벤트 보면 너무 싼 곳도 있던데, 싼 가격이면 어떤 부분을 의심해 봐야 해?",
+        "first_seen": "2026-12",
+        "category": "가격·비용",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      }
+    },
+    "months": [
+      "2026-12"
+    ],
+    "updated_at": "2026-12-01T13:17:32+09:00",
+    "runs": [
+      {
+        "month": "2026-12",
+        "questions": 10,
+        "kept": 0,
+        "added": 10,
+        "removed": 0,
+        "checked_sources": 8
+      }
+    ]
+  }
+}

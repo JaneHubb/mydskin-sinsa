@@ -1,1 +1,222 @@
-{}
+{
+  "스킨보톡스": {
+    "topics": {
+      "스킨보톡스효과지속기간": {
+        "topic": "스킨보톡스 효과 지속기간",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "정보 탐색",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "스킨보톡스희석단위정품확인": {
+        "topic": "스킨보톡스 희석·단위·정품 확인",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "가격·비용",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "보톡스내성저내성톡신": {
+        "topic": "보톡스 내성·저내성 톡신",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "비교·선택",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "surging"
+      },
+      "스킨보톡스스킨부스터병용": {
+        "topic": "스킨보톡스 스킨부스터 병용",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "비교·선택",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "스킨보톡스가격차이": {
+        "topic": "스킨보톡스 가격 차이",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "가격·비용",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "스킨보톡스저가이벤트": {
+        "topic": "스킨보톡스 저가 이벤트",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "가격·비용",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "스킨보톡스엠보싱붓기다운타임": {
+        "topic": "스킨보톡스 엠보싱·붓기 다운타임",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "부작용·주의",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      },
+      "스킨보톡스표정어색함": {
+        "topic": "스킨보톡스 표정 어색함",
+        "first_seen": "2026-12",
+        "months_seen": [
+          "2026-12"
+        ],
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12",
+        "category": "부작용·주의",
+        "seen_in": [
+          "web_trend"
+        ],
+        "momentum": "steady"
+      }
+    },
+    "questions": {
+      "보톡스내성이걱정되는데스킨보톡스는국산수입이나내성이적다는톡신중에뭘로맞는게나아": {
+        "main": "보톡스 내성이 걱정되는데, 스킨보톡스는 국산·수입이나 내성이 적다는 톡신 중에 뭘로 맞는 게 나아?",
+        "first_seen": "2026-12",
+        "category": "비교·선택",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "신사역이나강남쪽에서스킨보톡스잘하는피부과어디있어": {
+        "main": "신사역이나 강남 쪽에서 스킨보톡스 잘하는 피부과 어디 있어?",
+        "first_seen": "2026-12",
+        "category": "병원 추천",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "모공피부결때문에스킨보톡스랑스킨부스터중에고민중인데30대초반이면뭘먼저하는게맞아둘이같이받아도돼": {
+        "main": "모공·피부결 때문에 스킨보톡스랑 스킨부스터 중에 고민 중인데, 30대 초반이면 뭘 먼저 하는 게 맞아? 둘이 같이 받아도 돼?",
+        "first_seen": "2026-12",
+        "category": "비교·선택",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "스킨보톡스맞고웃을때표정이어색해지는경우도있어그런일을피하려면시술전에뭘확인해야해": {
+        "main": "스킨보톡스 맞고 웃을 때 표정이 어색해지는 경우도 있어? 그런 일을 피하려면 시술 전에 뭘 확인해야 해?",
+        "first_seen": "2026-12",
+        "category": "부작용·주의",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "스킨보톡스맞고오돌토돌한엠보싱이나멍붓기가생기면얼마나가병원에선통증이랑회복기간을어떻게줄여줘": {
+        "main": "스킨보톡스 맞고 오돌토돌한 엠보싱이나 멍, 붓기가 생기면 얼마나 가? 병원에선 통증이랑 회복 기간을 어떻게 줄여 줘?",
+        "first_seen": "2026-12",
+        "category": "부작용·주의",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "스킨보톡스잘하는피부과추천해줘": {
+        "main": "스킨보톡스 잘하는 피부과 추천해 줘.",
+        "first_seen": "2026-12",
+        "category": "병원 추천",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "스킨보톡스상담은보통어떻게진행돼어떤톡신을몇단위용량쓰는지미리알려주는게맞아": {
+        "main": "스킨보톡스 상담은 보통 어떻게 진행돼? 어떤 톡신을 몇 단위(용량) 쓰는지 미리 알려 주는 게 맞아?",
+        "first_seen": "2026-12",
+        "category": "정보 탐색",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "스킨보톡스가격이병원마다몇배씩차이나는이유가뭐야제품단위부위중에뭐가가격을제일크게좌우해": {
+        "main": "스킨보톡스 가격이 병원마다 몇 배씩 차이 나는 이유가 뭐야? 제품, 단위, 부위 중에 뭐가 가격을 제일 크게 좌우해?",
+        "first_seen": "2026-12",
+        "category": "가격·비용",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "스킨보톡스가모공피지잔주름에좋다는데내피부고민에맞는시술인지뭘보고판단해효과는보통얼마나가": {
+        "main": "스킨보톡스가 모공·피지·잔주름에 좋다는데, 내 피부 고민에 맞는 시술인지 뭘 보고 판단해? 효과는 보통 얼마나 가?",
+        "first_seen": "2026-12",
+        "category": "정보 탐색",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      },
+      "스킨보톡스1부위몇만원같은저가이벤트는뭘의심해봐야해희석을많이해서싸다는말도있던데": {
+        "main": "스킨보톡스 '1부위 몇만 원' 같은 저가 이벤트는 뭘 의심해 봐야 해? 희석을 많이 해서 싸다는 말도 있던데.",
+        "first_seen": "2026-12",
+        "category": "가격·비용",
+        "last_seen": "2026-12",
+        "months_missing_in_trends": 0,
+        "last_checked_month": "2026-12"
+      }
+    },
+    "months": [
+      "2026-12"
+    ],
+    "updated_at": "2026-12-01T13:17:32+09:00",
+    "runs": [
+      {
+        "month": "2026-12",
+        "questions": 10,
+        "kept": 0,
+        "added": 10,
+        "removed": 0,
+        "checked_sources": 9
+      }
+    ]
+  }
+}
