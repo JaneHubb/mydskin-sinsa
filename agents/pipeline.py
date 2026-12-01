@@ -4,6 +4,9 @@ Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카
 페이지 1건만 읽는다 → Step 1 `Planner`(원인 진단 + 수정 목표 1개) → Step 2 `Web Searcher`(`content`일 때만 근거
 수집) → Step 3 `Editor`(부분 diff 패치) → Step 4 `Verifier`(독립 검수, 최대 2회 반려 루프) → Step 5 Python `Publisher`.
 
+에디터에게 줄 GEO 기법 후보는 Python(`agents/techniques.py`, AgentGEO·AutoGEO·Globe)이 담당·질문 유형·지난 사이클
+효과로 최대 3개까지 미리 걸러 넘기고, 에디터가 고른 기법 ID(`applied_techniques`)를 기록·보고서·다음 주 쿨다운에 쓴다.
+
 외부 의존은 모두 주입식(repo.read, publisher.publish, summary_provider)이라 논문 실험에서
 run_revision_loop()만 따로 떼어 쓸 수 있다.
 """
@@ -25,6 +28,7 @@ from .query_discovery import QueryDiscoveryAgent
 from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, render_report,
                              save_history, update_history)
 from .schemas import Category, GateDecision, PatchSet, Plan, PlannerResult, Query, QuerySet, Violation
+from .techniques import technique_label
 from .verifier import VerifierAgent
 from .web_searcher import WebSearcherAgent
 
@@ -59,13 +63,13 @@ def _scope_violations(plan: Plan, patches: PatchSet) -> list[Violation]:
 def run_revision_loop(*, plan: Plan, files: dict[str, str], brand_facts: dict, edit_rules: dict, site_profile: dict,
                       editor: EditorAgent, verifier: VerifierAgent, max_rejections: int = 2,
                       strict_omission_check: bool = False, competitor_page: dict | None = None,
-                      target: dict | None = None) -> RevisionResult:
+                      target: dict | None = None, previous_cycle: dict | None = None) -> RevisionResult:
     violations: list[Violation] | None = None
     attempts: list[dict] = []
     patches: PatchSet | None = None
     for attempt in range(max_rejections + 1):
         patches = editor.run(plan, files, brand_facts, edit_rules, violations, competitor_page=competitor_page,
-                             target=target)
+                             target=target, previous_cycle=previous_cycle)
         scope = _scope_violations(plan, patches)
         if scope:
             decision, patched = GateDecision(decision="FAIL", violations=scope), {}
@@ -80,6 +84,16 @@ def run_revision_loop(*, plan: Plan, files: dict[str, str], brand_facts: dict, e
 
 
 KST = timezone(timedelta(hours=9))
+
+
+def applied_technique_ids(patches: list[dict] | None) -> list[str]:
+    """패치 목록에서 실제로 적용된 GEO 기법 ID를 나온 순서대로 중복 없이 모은다(보고서·기록·다음 주 쿨다운 입력)."""
+    out: list[str] = []
+    for p in patches or []:
+        for t in (p or {}).get("applied_techniques") or []:
+            if t and t not in out:
+                out.append(str(t))
+    return out
 
 
 def trace_name(now: datetime | None = None) -> str:
@@ -238,6 +252,9 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
             lines.append(f"- **웹 서처**: 외부 근거 {len(evidence)}건 수집({ids}) — 공식 채널·논문·의료기사에서 직접 열어 확인")
         for p in patches:
             lines.append(f"- **패치 근거 (`{p.get('file')}`)**: {(p.get('rationale') or p.get('reason') or '패치 생성').strip()}")
+        applied = result.get("applied_techniques") or applied_technique_ids(patches)
+        if applied:
+            lines.append(f"- **적용한 GEO 기법**: {', '.join(technique_label(t) for t in applied)}")
         if not patches:
             lines.append("- 패치 결과 없음(검수에서 채택된 변경 없음)")
     else:
@@ -435,8 +452,12 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
         else:
             effect = "flat"
         mode_md = "+".join(MODE_SHORT.get(m, m) for m in modes) or "-"
+        # 그때 적용한 GEO 기법 — 다음 주 에디터 후보에서 효과 없던 기법을 빼는 Globe 식 쿨다운 입력
+        applied = list(d.get("applied_techniques") or applied_technique_ids(
+            ((d.get("attempts") or [{}])[-1].get("patches") or {}).get("patches")))
+        tech_md = f" · 기법 {', '.join(applied)}" if applied else ""
         where = f"지난 사이클({at_md}" + (f", {days}일 전" if days is not None else "") + f")에서 `{t['keyword']} / {t['category']}` 카테고리를 " \
-                f"{mode_md} 모드로 " + (", ".join(f"`{x.get('file')}`" for x in targets) or "(파일 없음)") + " 수정·배포함"
+                f"{mode_md} 모드로 " + (", ".join(f"`{x.get('file')}`" for x in targets) or "(파일 없음)") + f" 수정·배포함{tech_md}"
         if effect == "no_sample":
             verdict = "이번 주 테스트에 그 카테고리가 없어 효과를 확인할 수 없음"
         elif effect == "flat":
@@ -453,6 +474,7 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
                        f" — 그 수정이 오히려 악영향이었는지 되돌리거나 다른 각도를 검토")
         return {"at": at_md, "days_ago": days, "keyword": t["keyword"], "category": t["category"],
                 "strategy_type": "+".join(modes), "files": [x.get("file") for x in targets],
+                "applied_techniques": applied,
                 "before": before, "current": current, "delta": delta, "effect": effect,
                 "summary": f"{where} · {verdict}"}
     return None
@@ -667,7 +689,7 @@ class GeoPipeline:
                       "scorecard": summary, "target": target, "previous_cycle": previous,
                       "competitor_page": _trace_page(page), "competitor_note": page_note,
                       "planner": planned.model_dump(), "decision": None, "rejections": 0, "attempts": [],
-                      "publish": None}
+                      "applied_techniques": [], "publish": None}
             return self._finish(result, profile["brand"])
 
         # ---- Step 2: Web Searcher (content 일 때만)
@@ -694,12 +716,16 @@ class GeoPipeline:
         rev = run_revision_loop(plan=plan, files=files, brand_facts=effective_facts, edit_rules=rules,
                                 site_profile=profile, editor=self.editor, verifier=self.verifier,
                                 max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check,
-                                competitor_page=page, target=target)
+                                competitor_page=page, target=target, previous_cycle=previous)
         print(f"    검수 완료: {rev.decision} (반려 {rev.rejections}회)", flush=True)
+        applied = applied_technique_ids((rev.patches.model_dump() if rev.patches else {}).get("patches"))
+        if applied:
+            print(f"    적용한 GEO 기법: {', '.join(applied)}", flush=True)
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
                   "scorecard": summary, "target": target, "previous_cycle": previous,
                   "competitor_page": _trace_page(page), "competitor_note": page_note,
                   "planner": planned.model_dump(), "evidence": evidences, "web_search_skipped": not evidences,
+                  "applied_techniques": applied,
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
 
         # ---- Step 5 (Python Publisher): 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).

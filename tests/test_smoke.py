@@ -2386,3 +2386,81 @@ def test_daily_sync_reads_new_and_old_cycle_traces(tmp_path):
     latest = ctx["cycles"][0]
     assert latest["at"] >= "2026-12-01" and latest["targets"] == ["NEW-GOAL"] and latest["files"] == ["index.html"]
     assert all(c["targets"] for c in ctx["cycles"])  # 옛 기록도 목표를 잃지 않는다
+
+
+# ---------------- 논문 기반 GEO 기법: Python 사전 필터링 + 적용 기록 (AgentGEO·AutoGEO·Globe) ----------------
+def test_select_candidate_techniques_by_strategy_intent_and_cooldown():
+    """기법 후보는 담당(html/content)·질문 유형(intent)으로 걸러 최대 3개만 주고, 효과 없던 기법은 쿨다운한다."""
+    from agents.techniques import TECHNIQUES, select_candidate_techniques
+
+    # html 담당: 인용형이면 원문에서 그대로 뽑아 쓸 수 있는 구조 기법이 먼저
+    cited = select_candidate_techniques("html", "most_cited")
+    assert [t["id"] for t in cited] == ["data_serialization", "question_driven_hierarchy", "noise_isolation"]
+    assert set(cited[0]) == {"id", "name", "when_to_use"}      # 에디터에게는 최소 필드만
+    assert all("when_to_use" in t for t in cited)
+    # 담당이 섞이지 않는다
+    content_ids = {t["id"] for t in TECHNIQUES if t["strategy_type"] == "content"}
+    assert not content_ids & {t["id"] for t in cited}
+
+    # content 담당: 인용형은 두괄식 직답이, 추천형은 병원 고유명사·판단 기준이 먼저
+    assert select_candidate_techniques("content", "most_cited")[0]["id"] == "bluf"
+    assert select_candidate_techniques("content", "most_recommended")[0]["id"] == "entity_injection"
+    assert len(select_candidate_techniques("content", "most_recommended")) == 3   # 최대 3개
+    assert select_candidate_techniques("content", None)[0]["id"] == "bluf"        # intent 없으면 정의 순서
+    assert select_candidate_techniques("css", "most_cited") == []
+
+    # Globe 쿨다운: 효과 flat/down 이면 그때 쓴 기법은 후보에서 뺀다
+    cooled = select_candidate_techniques("html", "most_cited",
+                                         {"effect": "flat", "applied_techniques": ["data_serialization"]})
+    assert [t["id"] for t in cooled] == ["question_driven_hierarchy", "noise_isolation"]
+    # 상승(up)·표본 없음(no_sample)은 쿨다운하지 않는다 — 잘 되는 각도는 이어간다
+    for effect in ("up", "no_sample"):
+        keep = select_candidate_techniques("html", "most_cited",
+                                           {"effect": effect, "applied_techniques": ["data_serialization"]})
+        assert [t["id"] for t in keep] == [t["id"] for t in cited]
+    # 전부 빠져 0개가 되면 1순위 1개는 남긴다(그 주에도 최소 한 가지는 시도)
+    all_html = [t["id"] for t in TECHNIQUES if t["strategy_type"] == "html"]
+    fallback = select_candidate_techniques("html", "most_cited", {"effect": "down", "applied_techniques": all_html})
+    assert [t["id"] for t in fallback] == ["data_serialization"]
+
+
+def test_applied_techniques_reach_editor_report_trace_and_next_week_cooldown(tmp_path):
+    """적용 기법은 에디터 후보 → 패치 → 보고서 2-3 → 실행 기록 → 다음 주 쿨다운까지 이어진다."""
+    from agents.pipeline import previous_cycle_result
+
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    patch = {"patches": [{"file": "index.html", "diff": _diff("진료시간 평일 10:00 - 19:00"),
+                          "cited_fact_ids": ["F001"], "rationale": "진료시간을 caption·th 표로 직렬화",
+                          "applied_techniques": ["data_serialization"]}]}
+    llm = _weekly_llm([HTML_TARGET], patch=patch)
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+
+    assert r["status"] == "published" and r["applied_techniques"] == ["data_serialization"]
+    # 에디터는 Python이 걸러 준 후보(html · 인용형) 안에서만 1~2개를 고른다
+    strat = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
+    assert [t["id"] for t in strat["candidate_techniques"]] == [
+        "data_serialization", "question_driven_hierarchy", "noise_isolation"]
+    assert strat["target"]["intent"] == "most_cited"
+    # 주간 보고서 2-3 에 기법 이름이 보인다
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert ("### 2-3. 에디터 (수정 내역)" in md
+            and "- **적용한 GEO 기법**: `data_serialization` · 데이터 직렬화(표·정의 목록)" in md)
+    # 실행 기록에도 남아 다음 주가 읽는다
+    trace = json.loads(sorted(traces.glob("cycle_*.json"))[-1].read_text(encoding="utf-8"))
+    assert trace["applied_techniques"] == ["data_serialization"]
+
+    # 다음 주: 지난 사이클 효과가 flat 이므로 그 기법은 후보에서 빠진다(Globe 쿨다운)
+    past = previous_cycle_result(traces, WEEKLY_SUMMARY, now=datetime(2026, 12, 8, 3, 0, tzinfo=KST))
+    assert past["effect"] == "flat" and past["applied_techniques"] == ["data_serialization"]
+    assert "기법 data_serialization" in past["summary"]
+    llm2 = _weekly_llm([HTML_TARGET], patch=patch)
+    pipe2 = GeoPipeline(llm=llm2, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                        summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                        page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r2 = pipe2.weekly_cycle([])
+    strat2 = json.loads(llm2.calls_for("editor_html")[0]["messages"][0]["content"])
+    assert "data_serialization" not in [t["id"] for t in strat2["candidate_techniques"]]
+    assert r2["previous_cycle"]["applied_techniques"] == ["data_serialization"]
