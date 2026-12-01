@@ -101,9 +101,25 @@ class Violation(_Strict):
     reason: str
 
 
+class ClaimCheck(_Strict):
+    """검수자가 주장 하나를 근거 팩트와 맞대 본 결과(근거 대조표의 한 줄).
+
+    판정을 먼저 내리고 사유를 붙이게 하면 잘 다듬어진 문장이 통과하기 쉽다 — 주장별 대조를 먼저 남기게 하고,
+    `conflicting`·`unsupported` 가 하나라도 있으면 Python 이 판정을 `FAIL` 로 고정한다(`agents/verifier.py`).
+    """
+
+    file: str = ""
+    claim: str
+    status: Literal["supported", "conflicting", "unsupported", "not_a_claim"]
+    fact_id: str = ""
+    note: str = ""
+
+
 class GateDecision(_Strict):
     decision: Literal["PASS", "FAIL"]
     violations: list[Violation]
+    # 주장별 근거 대조표 — 예전 기록·대역 응답 호환을 위해 기본 빈 목록.
+    checks: list[ClaimCheck] = Field(default_factory=list)
 
 
 # 3. EditorAgent

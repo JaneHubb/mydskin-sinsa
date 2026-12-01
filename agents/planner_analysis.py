@@ -101,11 +101,13 @@ def classify_page_kind(url: str, title: str = "") -> str:
 
 
 def reference_page_for_searcher(page: dict | None, min_chars: int = 300,
-                                max_text: int = 6000) -> dict | None:
+                                max_text: int = 15000) -> dict | None:
     """이미 받아 둔 `reference`(논문·기사) 페이지를 웹 서처가 바로 근거로 쓸 수 있는 형태로 돌린다.
 
     조건: `page_kind == "reference"` 이고 본문이 `min_chars`자 이상이며, reCAPTCHA·403 같은 차단화면이 아님.
     하나라도 어긋나면 None — 파이프라인은 평소처럼 `WebSearch` + `WebFetch` 로 근거를 모은다.
+    논문은 결과·안전성·한계가 뒤쪽에 있어 앞 6,000자(초록·서론)만으로는 근거를 뽑기 어렵다 — 15,000자까지 넘기고,
+    그래도 잘렸으면 `text_truncated` 로 알려 웹 서처가 필요한 부분만 다시 열게 한다.
     """
     if not page or page.get("page_kind") != "reference":
         return None
@@ -116,7 +118,34 @@ def reference_page_for_searcher(page: dict | None, min_chars: int = 300,
         return None
     return {"url": page.get("url", ""), "domain": page.get("domain", ""), "title": page.get("title", ""),
             "page_kind": "reference", "fetched": True, "text": text[:max_text],
+            "text_truncated": len(text) > max_text or bool(page.get("text_truncated")),
             "stats": page.get("stats") or {}, "selection_scope": page.get("selection_scope", "category")}
+
+
+# 수집에 실패한 페이지를 '1등 경쟁 페이지'로 비교하지 않기 위한 기준. 차단 화면·자바스크립트 전용 페이지는
+# 본문이 수십~수백 자뿐이고 소제목·표·FAQ가 없다(예: reCAPTCHA 82자, 로딩 문구만 있는 91자 페이지).
+USABLE_MIN_TEXT = 200
+BLOCK_PAGE_MAX_TEXT = 2000  # 차단 화면은 짧다 — 긴 정상 본문 속의 'captcha' 같은 단어로 오판하지 않는다
+
+
+def page_usable(page: dict | None) -> tuple[bool, str]:
+    """읽어 온 경쟁 페이지가 비교에 쓸 만한가 — (쓸 수 있음, 못 쓰는 이유). LLM 없이 구조·길이로만 판단한다.
+
+    못 쓰는 경우: ① 본문이 `BLOCK_PAGE_MAX_TEXT`자 미만이면서 차단 화면 표시(reCAPTCHA·403 등)가 있다
+    ② 본문이 `USABLE_MIN_TEXT`자 미만이고 소제목 1개 이하·표·FAQ·목록이 없다(내용이 스크립트로만 그려지는 페이지).
+    """
+    if not page:
+        return False, "본문을 가져오지 못함"
+    text = str(page.get("text") or "").strip()
+    stats = page.get("stats") or {}
+    n = int(stats.get("text_length") or len(text))
+    if n < BLOCK_PAGE_MAX_TEXT and any(m in f"{page.get('title') or ''} {text}".casefold() for m in BLOCK_MARKERS):
+        return False, f"차단·확인 화면(본문 {n}자)"
+    bare = (int(stats.get("headings") or 0) <= 1 and not int(stats.get("tables") or 0)
+            and not int(stats.get("faq_questions") or 0) and not int(stats.get("list_items") or 0))
+    if n < USABLE_MIN_TEXT and bare:
+        return False, f"본문 {n}자·구조 없음(스크립트로만 그려지는 페이지로 보임)"
+    return True, ""
 
 
 def classify_intent(category: str, summary_row: dict | None = None,
@@ -245,22 +274,82 @@ def _pct(v: float | None) -> str:
     return f"{float(v or 0) * 100:.1f}%"
 
 
-def _question_pattern(pattern: dict, question: str) -> dict | None:
-    """카테고리 패턴의 `by_question` 에서 그 질문 하나만 떼어낸 pattern 모양의 dict.
+def _merge_urls(groups: list[list[dict]]) -> list[dict]:
+    """여러 질문(첫 질문·후속 질문)의 인용 URL 목록을 URL 기준으로 합친다 — 인용 횟수는 더하고 많은 순으로 정렬."""
+    out: dict[str, dict] = {}
+    for urls in groups:
+        for u in urls or []:
+            url = (u.get("url") or "").strip()
+            if not url:
+                continue
+            item = out.setdefault(url, {**u, "url": url, "count": 0, "sections": {}, "questions": []})
+            item["count"] += int(u.get("count") or 0)
+            item["title"] = item.get("title") or u.get("title") or ""
+            item["own"] = bool(item.get("own") or u.get("own"))
+            for sec, n in (u.get("sections") or {}).items():
+                item["sections"][sec] = item["sections"].get(sec, 0) + int(n or 0)
+            for q in u.get("questions") or []:
+                if q not in item["questions"]:
+                    item["questions"].append(q)
+    return sorted(out.values(), key=lambda u: (-u["count"], u["url"]))
 
-    질문이 집계에 없으면 None — 호출부는 카테고리 단위로 대체하고 그 사실을 남긴다.
+
+def _merge_ranked(groups: list[list[dict]]) -> list[dict]:
+    """여러 질문의 추천 병원 순위 집계를 병원 기준으로 합친다 — 점수·등장 횟수는 더하고 평균 순위는 횟수로 가중."""
+    out: dict[str, dict] = {}
+    for ranked in groups:
+        for c in ranked or []:
+            name = str(c.get("clinic") or "").strip()
+            if not name:
+                continue
+            a = out.setdefault(name, {"clinic": name, "count": 0, "score": 0, "_rank_sum": 0.0, "_rank_n": 0})
+            n = int(c.get("count") or 0)
+            a["count"] += n
+            a["score"] += int(c.get("score") or 0)
+            if c.get("avg_rank") is not None:
+                a["_rank_sum"] += float(c["avg_rank"]) * max(n, 1)
+                a["_rank_n"] += max(n, 1)
+    merged = sorted(out.values(), key=lambda a: (-a["score"], -a["count"], a["clinic"]))
+    return [{"clinic": a["clinic"], "count": a["count"], "score": a["score"],
+             "avg_rank": round(a["_rank_sum"] / a["_rank_n"], 2) if a["_rank_n"] else None} for a in merged]
+
+
+def _question_pattern(pattern: dict, question: str, followups: list[str] | None = None) -> dict | None:
+    """카테고리 패턴의 `by_question` 에서 그 질문 **묶음**만 떼어낸 pattern 모양의 dict.
+
+    성적은 대화(첫 질문 + 후속 질문) 단위로 세지만, 인용 URL·추천 병원은 그 출처가 달린 **턴의 질문**에 귀속된다
+    (`collector.storage.cited_urls_by_question`). 그래서 첫 질문만 보면 후속 질문 턴에서 인용·추천된 페이지가
+    빠진다 — `followups` 를 주면 그 턴들의 집계까지 합쳐 '이 대화에서 1등인 페이지'를 고르게 한다.
+    묶음의 어느 질문도 집계에 없으면 None — 호출부는 카테고리 단위로 대체하고 그 사실을 남긴다.
     """
-    for q in pattern.get("by_question") or []:
-        if str(q.get("question") or "").strip() == question:
-            return {"keyword": pattern.get("keyword"), "category": pattern.get("category"),
-                    "top_competitors": q.get("top_competitors") or [],
-                    "top_competitors_ranked": q.get("top_competitors_ranked") or [],
-                    "top_source_urls": q.get("top_source_urls") or [], "by_question": []}
-    return None
+    wanted = [question] + [str(f).strip() for f in (followups or []) if str(f).strip() and str(f).strip() != question]
+    hits = [q for w in wanted for q in (pattern.get("by_question") or [])
+            if str(q.get("question") or "").strip() == w]
+    if not hits:
+        return None
+    if len(hits) == 1:  # 첫 질문만 집계에 있을 때는 예전과 같은 값을 그대로 돌려준다
+        q = hits[0]
+        return {"keyword": pattern.get("keyword"), "category": pattern.get("category"),
+                "top_competitors": q.get("top_competitors") or [],
+                "top_competitors_ranked": q.get("top_competitors_ranked") or [],
+                "top_source_urls": q.get("top_source_urls") or [], "by_question": []}
+    ranked = _merge_ranked([q.get("top_competitors_ranked") or [] for q in hits])
+    if not ranked:  # 순위 가중 집계가 없는 예전 형식: [(병원, 횟수)] 를 그대로 합친다
+        counts: dict[str, int] = {}
+        for q in hits:
+            for clinic, n in q.get("top_competitors") or []:
+                counts[str(clinic)] = counts.get(str(clinic), 0) + int(n or 0)
+        competitors = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    else:
+        competitors = [(c["clinic"], c["count"]) for c in ranked]
+    return {"keyword": pattern.get("keyword"), "category": pattern.get("category"),
+            "top_competitors": competitors, "top_competitors_ranked": ranked,
+            "top_source_urls": _merge_urls([q.get("top_source_urls") or [] for q in hits]), "by_question": []}
 
 
 def category_targets(pattern: dict, summary: list[dict] | None = None, brand_domains: list[str] | None = None,
-                     per_category: int = 1, target_question: str | None = None) -> tuple[list[dict], list[str]]:
+                     per_category: int = 1, target_question: str | None = None,
+                     followups: list[str] | None = None) -> tuple[list[dict], list[str]]:
     """카테고리(pattern) **1개**에 대한 분석 대상과 선정 메모. 주간 파이프라인이 '이번 주 공략 카테고리'에만 쓴다.
 
     `target_question` 이 있으면 **그 질문에서 1등인 페이지**를 먼저 고른다(질문마다 인용·추천되는 페이지가 다르다).
@@ -274,7 +363,7 @@ def category_targets(pattern: dict, summary: list[dict] | None = None, brand_dom
     chosen: list[dict] = []
     notes: list[str] = []
     if question:
-        qpat = _question_pattern(pattern, question)
+        qpat = _question_pattern(pattern, question, followups)
         qchosen, qnotes = (_select_for_category(qpat, seg_row, brand_domains, per_category)
                            if qpat else ([], []))
         if qchosen:
@@ -552,6 +641,8 @@ def parse_page_structure(html: str, url: str = "", max_text: int = 30000,
             "jsonld_types": len(ld_types), "images": p.images[0], "images_missing_alt": p.images[1],
         },
         "text": body[:max_text],
+        # 본문이 상한에서 잘렸는가 — 잘린 페이지에서 "없다"고 단정하지 않도록 플래너에 알린다.
+        "text_truncated": len(body) > max_text,
         "snippet": body[:1200],
     }
 
@@ -662,8 +753,16 @@ def competitor_page_brief(page: dict, max_text: int = 4000) -> dict:
     return brief
 
 
-def own_page_structures(repo, profile: dict, max_files: int = 4, max_text: int = 2500) -> list[dict]:
-    """우리 페이지의 구조(제목·소제목·표·FAQ·본문)를 같은 형식으로 뽑아 경쟁 페이지와 나란히 비교하게 한다."""
+# 우리 페이지 본문 상한. 경쟁 페이지는 30,000자까지 읽는데 우리 페이지를 2,500자에서 자르면, 페이지 아래쪽에
+# 이미 있는 내용을 플래너가 "없음"으로 진단한다(묻혀 있는 항목을 찾으라는 지시와도 어긋난다).
+OWN_PAGE_MAX_TEXT = 12000
+
+
+def own_page_structures(repo, profile: dict, max_files: int = 4, max_text: int = OWN_PAGE_MAX_TEXT) -> list[dict]:
+    """우리 페이지의 구조(제목·소제목·표·FAQ·본문)를 같은 형식으로 뽑아 경쟁 페이지와 나란히 비교하게 한다.
+
+    본문이 `max_text` 에서 잘리면 `text_truncated` 가 True 로 붙는다(`parse_page_structure`).
+    """
     if repo is None:
         return []
     files: list[str] = []

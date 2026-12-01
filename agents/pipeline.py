@@ -1,10 +1,14 @@
 """주간 개선 사이클 — 4단계 선형 구조: Planner → [Web Searcher] → Editor → Verifier → 배포.
 
-Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카테고리·질문 1개를 고르고 원인 유형(`cause_type`)을
-정하며, 그 **공략 질문에서 1등인 경쟁 페이지** 1건만 읽는다(질문에 쌓인 페이지가 없을 때만 카테고리 1등으로 대체,
+Step 0(Python) `select_target_segment` 가 성적표에서 이번 주 공략 카테고리·질문 1개를 고르고 원인 유형(`cause_type`)의
+잠정값을 정하며(최종값은 플래너 격차의 유형 분포로 다시 정한다 — `planner.resolve_cause_type`), 그 **공략 질문에서 1등인 경쟁 페이지** 1건만 읽는다(질문에 쌓인 페이지가 없을 때만 카테고리 1등으로 대체,
 `page_kind`로 clinic/reference 구분) → Step 1 `Planner`(**질문 분석 + 격차** — 파일을 고르지 않는다) → Step 2 `Web Searcher`
-(`content_gap`일 때만 — 가진 팩트·참고 페이지 본문으로 충분한지 **스스로 판단**해 필요할 때만 검색) → Step 3 `Editor`(후보 파일 중
+(새 사실이 필요한 격차(`팩트 없음`)가 있을 때만 — 가진 팩트·참고 페이지 본문으로 충분한지 **스스로 판단**해 필요할 때만 검색) → Step 3 `Editor`(후보 파일 중
 **수정할 1개를 고르고** 부분 diff 패치) → Step 4 `Verifier`(독립 검수, 최대 2회 반려 루프) → Step 5 Python `Publisher`.
+
+반려 루프의 정보 흐름은 한 방향으로만 쌓인다: 반려된 시도(패치 + 위반)는 `revision_history` 로 **누적**되어 다음 시도의
+에디터에게 전부 넘어가고, 검수자(Verifier)에게는 어떤 시도에서도 넘어가지 않는다 — 검수자는 매번 원본·새 패치·팩트·정책만
+받는 stateless 단발 호출이다. 공략 질문은 첫 질문 + 후속 질문 **묶음**(`target.followups`)으로 다룬다.
 
 에디터에게 줄 GEO 기법 후보는 Python(`agents/editor_techniques.py`, AgentGEO·AutoGEO·Globe)이 원인 유형·질문 유형·
 지난 사이클 효과로 최대 3개까지 미리 걸러 넘기고, 에디터가 고른 기법 ID(`applied_techniques`)를 기록·보고서·다음 주
@@ -23,16 +27,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .planner_analysis import (category_targets, fetch_competitor_pages, own_page_structures,
+from .planner_analysis import (category_targets, fetch_competitor_pages, own_page_structures, page_usable,
                                rank_editable_pages, reference_page_for_searcher)
 from .editor import EditorAgent
-from .planner import PlannerAgent, planner_state, planner_target, select_target_segment
+from .planner import (FLIP_STREAK, PlannerAgent, gap_tag_counts, gaps_needing_facts, planner_state, planner_target,
+                      resolve_cause_type, select_target_segment)
 from .prechecks import editable_files, norm_path
 from .query_discovery import QueryDiscoveryAgent
 from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, render_report,
                              save_history, update_history)
 from .schemas import Category, GateDecision, PatchSet, PlannerResult, Query, QuerySet, Violation
-from .editor_techniques import technique_label
+from .editor_techniques import technique_cooldowns, technique_label
 from .verifier import VerifierAgent
 from .web_searcher import WebSearchOutcome, WebSearcherAgent
 
@@ -76,11 +81,13 @@ def run_revision_loop(*, diagnosis: PlannerResult, cause_type: str, files: dict[
     editable = [norm_path(f) for f in (editable_pages if editable_pages is not None else list(files))]
     violations: list[Violation] | None = None
     attempts: list[dict] = []
+    history: list[dict] = []  # 반려된 시도 전부(누적) — 에디터에게만 넘긴다. 검수자는 이 목록을 보지 않는다.
     patches: PatchSet | None = None
     target_file = ""
     for attempt in range(max_rejections + 1):
         res = editor.run(diagnosis=diagnosis, cause_type=cause_type, editable_pages=editable, files=files,
                          brand_facts=brand_facts, edit_rules=edit_rules, own_pages=own_pages, violations=violations,
+                         revision_history=history or None,
                          competitor_page=competitor_page, target=target, previous_cycle=previous_cycle)
         target_file = res.target_file
         patches = PatchSet(patches=res.patches)
@@ -95,7 +102,20 @@ def run_revision_loop(*, diagnosis: PlannerResult, cause_type: str, files: dict[
         if decision.decision == "PASS":
             return RevisionResult("PASS", attempt, patches, patched, attempts, target_file)
         violations = decision.violations
+        history.append(rejected_attempt(attempt + 1, target_file, patches, decision))
     return RevisionResult("FAIL", max_rejections, patches, {}, attempts, target_file)
+
+
+def rejected_attempt(number: int, target_file: str, patches: PatchSet, decision: GateDecision) -> dict:
+    """반려된 시도 1건을 에디터에게 돌려줄 형태로 줄인다: 무엇을 냈고(패치) 왜 반려됐는지(위반).
+
+    직전 위반만 넘기면 2차 반려를 고치다가 1차에서 지적된 문제를 다시 넣는 일이 생긴다 — 시도마다 쌓아 전부 넘긴다.
+    근거 대조표(`checks`)의 통과 항목은 넘기지 않는다(고칠 대상이 아니다).
+    """
+    return {"attempt": number, "target_file": target_file,
+            "patches": [{"file": p.file, "diff": p.diff, "rationale": p.rationale,
+                         "applied_techniques": list(p.applied_techniques)} for p in patches.patches],
+            "violations": [v.model_dump() for v in decision.violations]}
 
 
 KST = timezone(timedelta(hours=9))
@@ -248,10 +268,14 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
                 lines.append(f"- **공략 질문**: {target['target_question']} "
                              f"(질문 단위 표본 없음 — 카테고리 기준 인용 {_pct(target.get('citation_rate'))}·"
                              f"추천 {_pct(target.get('recommendation_rate'))})")
+        if target.get("followups"):  # 질문은 묶음으로 측정된다 — 진단이 본 후속 질문을 함께 남긴다
+            lines.append("- **후속 질문(같은 대화)**: " + " / ".join(str(f) for f in target["followups"]))
         lines.append(f"- **이유**: {target.get('rationale') or '-'}")
         cause = diagnosis.get("cause_type")
         lines.append(f"- **진단 원인**: {CAUSE_MD.get(cause, cause or '-')}"
                      + (f" (`{cause}`)" if cause else ""))
+        if result.get("cause_type_basis"):  # 최종 원인 유형을 그렇게 정한 근거(격차 유형 분포·연속 실패)
+            lines.append(f"- **원인 판정 근거**: {result['cause_type_basis']}")
         if diagnosis.get("question_analysis"):
             lines.append(f"- **질문 분석**: {diagnosis['question_analysis']}")
         gaps = [str(g) for g in (diagnosis.get("gaps") or [])]
@@ -286,7 +310,10 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
     lines += ["", "### 2-2. 웹 서처 (외부 근거 판단)"]
     web = result.get("web_search") or {}
     ids = ", ".join(e.get("fact_id", "") for e in evidence) or "없음"
-    if result.get("web_search_skipped") or (web and not web.get("ran")):
+    if (result.get("web_search_skipped") or (web and not web.get("ran"))) and web.get("gaps_needing_facts") == 0 \
+            and "새 사실" in str(web.get("skip_reason") or ""):
+        lines.append("- **판단**: 생략 — 새 사실이 필요한 격차가 없어 외부 근거 검색이 필요 없음")
+    elif result.get("web_search_skipped") or (web and not web.get("ran")):
         lines.append("- **판단**: 생략 — `geo_index`(검색·색인·구조) 수정만이라 외부 근거 검색이 필요 없음")
     elif web.get("search_needed"):
         lines.append(f"- **판단**: 추가 웹 검색 수행 — 확인된 근거 {len(evidence)}건({ids})")
@@ -461,6 +488,30 @@ def previous_cycle_targets(trace_dir: str | Path | None, limit: int = 8) -> list
     return out
 
 
+# 효과를 판정할 최소 테스트 횟수. 이보다 적으면 세션 1건이 비율을 20%p 넘게 움직여 방향을 읽을 수 없다
+# — `no_sample`(판정 보류)로 두고, 원인 유형 뒤집기·기법 쿨다운의 근거로 쓰지 않는다.
+MIN_EFFECT_SAMPLE = 5
+INEFFECTIVE = ("flat", "down")
+
+
+def _effect_records(files: list[Path]) -> list[dict]:
+    """지난 실행 기록들에 남은 '그 전 사이클의 효과'를 시간순(오래된 것 → 최근)으로 모은다.
+
+    각 실행 기록의 `previous_cycle` 은 그 실행 시점에 본 직전 배포 사이클의 효과다. 같은 사이클(`at`)이 여러
+    기록에 나오면 가장 나중에 본 값(표본이 더 쌓인 뒤)을 쓴다. 기법별 쿨다운 계산의 입력이다.
+    """
+    seen: dict[str, dict] = {}
+    for f in sorted(files):
+        try:
+            pc = (json.loads(f.read_text(encoding="utf-8")) or {}).get("previous_cycle") or {}
+        except (OSError, ValueError):
+            continue
+        if pc.get("at") and pc.get("effect") in ("up", *INEFFECTIVE):
+            seen[str(pc["at"])] = {"at": str(pc["at"]), "effect": pc["effect"],
+                                   "applied_techniques": list(pc.get("applied_techniques") or [])}
+    return [seen[k] for k in sorted(seen)]
+
+
 def _rate_of(summary: list[dict] | None, key: tuple[str, str]) -> dict | None:
     for s in summary or []:
         if (s.get("keyword"), s.get("category")) == key:
@@ -477,12 +528,17 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
     지난주에 무엇을(어느 카테고리·어떤 원인 유형(`cause_type`)·어떤 파일) 고쳤고 그 뒤 인용률·추천률이 어떻게
     움직였는지를 넘겨, 같은 원인이 안 통했으면 Step 0 이 원인 유형을 뒤집고(`planner.cause_type_of`) 에디터가
     다른 각도를 잡게 한다. `summary`는 이번 주 성적표.
+
+    주 1회 표본은 잡음이 커서 한 번의 결과로는 방향을 바꾸지 않는다:
+    - 이번 주 그 카테고리 테스트가 `MIN_EFFECT_SAMPLE`회 미만이면 `effect` 는 `no_sample`(판정 보류).
+    - `ineffective_streak`: 같은 대상이 연속으로 `flat`/`down` 이었던 횟수. `FLIP_STREAK`(2) 이상일 때만 원인 유형을 뒤집는다.
+    - `cooldown_techniques`: 그 기법을 쓴 최근 두 사이클이 연속으로 효과 없던 기법(`editor_techniques.technique_cooldowns`).
     """
     if not trace_dir:
         return None
     now = now or datetime.now(KST)
-    files = sorted(Path(trace_dir).glob("cycle_*.json"), reverse=True)
-    for f in files:
+    trace_files = sorted(Path(trace_dir).glob("cycle_*.json"), reverse=True)
+    for f in trace_files:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -520,7 +576,8 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
         delta = None
         if current and before:
             delta = {k: round(current[k] - float(before.get(k) or 0), 4) for k in ("citation_rate", "recommendation_rate")}
-        if not current:
+        low_sample = bool(current) and int(current.get("n") or 0) < MIN_EFFECT_SAMPLE
+        if not current or low_sample:
             effect = "no_sample"
         elif delta and (delta["citation_rate"] > 0.0001 or delta["recommendation_rate"] > 0.0001):
             effect = "up"
@@ -534,12 +591,28 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
         tech_md = f" · 기법 {', '.join(applied)}" if applied else ""
         where = f"지난 사이클({at_md}" + (f", {days}일 전" if days is not None else "") + f")에서 `{t['keyword']} / {t['category']}` 카테고리를 " \
                 f"{cause_md} 로 " + (", ".join(f"`{x}`" for x in files) or "(파일 없음)") + f" 수정·배포함{tech_md}"
-        if effect == "no_sample":
+        # 같은 대상이 몇 주 연속 효과가 없었는가 — 그 사이클을 돌릴 때 기록해 둔 '그 전 사이클' 값을 이어 센다.
+        prior = d.get("previous_cycle") or {}
+        prior_same = (prior.get("keyword"), prior.get("category")) == key and prior.get("effect") in INEFFECTIVE
+        streak = 0
+        if effect in INEFFECTIVE:
+            streak = 1 + (max(int(prior.get("ineffective_streak") or 0), 1) if prior_same else 0)
+        repeat = streak >= FLIP_STREAK
+        # 기법 쿨다운: 지난 기록들 + 이번에 판정한 직전 사이클을 이어, 최근 두 번 연속 효과 없던 기법만 쉰다.
+        records = [r for r in _effect_records(trace_files) if r["at"] != at_md]
+        if effect in ("up", *INEFFECTIVE):
+            records.append({"at": at_md, "effect": effect, "applied_techniques": applied})
+        cooldown = technique_cooldowns(records)
+        if effect == "no_sample" and low_sample:
+            verdict = (f"이번 주 그 카테고리 테스트가 {int(current.get('n') or 0)}회뿐이라(최소 {MIN_EFFECT_SAMPLE}회) "
+                       f"효과 판정을 보류")
+        elif effect == "no_sample":
             verdict = "이번 주 테스트에 그 카테고리가 없어 효과를 확인할 수 없음"
         elif effect == "flat":
             verdict = (f"인용률 {_pct(before.get('citation_rate'))}→{_pct(current['citation_rate'])}, "
                        f"추천률 {_pct(before.get('recommendation_rate'))}→{_pct(current['recommendation_rate'])}로 변화 없음"
-                       f" — 같은 원인 반복 대신 이번 주 원인 유형(cause_type)을 뒤집어 다른 각도로 시도")
+                       + (f" — {streak}주 연속 효과가 없어 이번 주 원인 유형(cause_type)을 뒤집어 다른 각도로 시도" if repeat
+                          else " — 한 번의 결과라 우연일 수 있어 원인 유형은 그대로 두고 한 주 더 확인"))
         elif effect == "up":
             verdict = (f"인용률 {_pct(before.get('citation_rate'))}→{_pct(current['citation_rate'])}, "
                        f"추천률 {_pct(before.get('recommendation_rate'))}→{_pct(current['recommendation_rate'])}로 상승"
@@ -547,10 +620,14 @@ def previous_cycle_result(trace_dir: str | Path | None, summary: list[dict] | No
         else:
             verdict = (f"인용률 {_pct(before.get('citation_rate'))}→{_pct(current['citation_rate'])}, "
                        f"추천률 {_pct(before.get('recommendation_rate'))}→{_pct(current['recommendation_rate'])}로 하락"
-                       f" — 그 수정이 오히려 악영향이었는지 되돌리거나 다른 각도를 검토")
+                       + (f" — {streak}주 연속 효과가 없어 이번 주 원인 유형(cause_type)을 뒤집어 다른 각도로 시도" if repeat
+                          else " — 한 번의 하락이라 우연일 수 있어 한 주 더 확인(연속되면 다른 각도로 전환)"))
+        if cooldown:
+            verdict += f" · 최근 두 번 연속 효과 없던 기법은 이번 주 후보에서 제외: {', '.join(cooldown)}"
         return {"at": at_md, "days_ago": days, "keyword": t["keyword"], "category": t["category"],
                 "cause_type": cause, "files": files,
                 "applied_techniques": applied,
+                "ineffective_streak": streak, "cooldown_techniques": cooldown,
                 "before": before, "current": current, "delta": delta, "effect": effect,
                 "summary": f"{where} · {verdict}"}
     return None
@@ -560,12 +637,16 @@ def _pct(v) -> str:
     return f"{float(v or 0) * 100:.1f}%"
 
 
+# 1등 페이지를 읽지 못했을 때(차단·빈 본문) 내려가 볼 순위 수 — 쓸 수 있는 첫 1건만 비교 대상으로 쓴다.
+COMPETITOR_FALLBACKS = 3
+
+
 def _trace_page(page: dict | None) -> dict | None:
     """실행 기록에 남길 경쟁 페이지 요약(본문 30,000자는 기록에 넣지 않는다 — 보고서에 쓰는 항목만)."""
     if not page:
         return None
     keep = ("label", "selection_reason", "intent", "intent_basis", "clinic", "url", "domain", "title", "stats", "note",
-            "page_kind", "question", "selection_scope")
+            "page_kind", "question", "selection_scope", "fallback_rank")
     return {k: page.get(k) for k in keep if page.get(k) not in (None, "", [], {})}
 
 
@@ -726,16 +807,29 @@ class GeoPipeline:
         pattern = next((p for p in patterns or [] if (p.get("keyword"), p.get("category")) == key), None)
         if pattern is None:
             return None, f"이번 주 테스트에 `{key[0]} / {key[1]}` 카테고리의 경쟁사 패턴이 없음"
-        chosen, notes = category_targets(pattern, summary=summary, brand_domains=own_domains, per_category=1,
-                                        target_question=target.get("target_question"))
+        chosen, notes = category_targets(pattern, summary=summary, brand_domains=own_domains,
+                                        per_category=COMPETITOR_FALLBACKS,
+                                        target_question=target.get("target_question"),
+                                        followups=target.get("followups"))
         if not chosen:
             reason = notes[0] if notes else "이 카테고리에서 인용된 URL 자체가 수집되지 않음"
             return None, f"`{key[0]} / {key[1]}` 카테고리에 쓸 수 있는 경쟁 URL 없음 — {reason}"
-        pages = fetch_competitor_pages(targets=chosen, fetcher=self.page_fetcher, max_text=30000)
-        if not pages:
-            return None, (f"`{key[0]} / {key[1]}` 카테고리 1등 페이지 {chosen[0]['url']} 본문을 가져오지 못함"
-                          f"(접속 실패·차단) — 경쟁 페이지 비교 없이 진행")
-        return pages[0], ""
+        # 1등부터 한 건씩 읽는다. 차단 화면·빈 본문이면 그 페이지를 비교 대상으로 쓰지 않고 다음 순위를 읽는다
+        # (수집 실패한 페이지와 비교하면 플래너가 없는 내용을 근거로 격차를 쓴다). 쓸 수 있는 1건에서 멈춘다.
+        skipped: list[str] = []
+        for rank, cand in enumerate(chosen, start=1):
+            pages = fetch_competitor_pages(targets=[cand], fetcher=self.page_fetcher, max_text=30000)
+            ok, why = page_usable(pages[0] if pages else None)
+            if ok:
+                page = pages[0]
+                if skipped:
+                    page["note"] = (f"{page.get('note') or ''} · {rank}순위 페이지로 대체 — 앞 순위 수집 실패: "
+                                    + "; ".join(skipped)).strip(" ·")
+                    page["fallback_rank"] = rank
+                return page, ""
+            skipped.append(f"{cand['url']} ({why})")
+        return None, (f"`{key[0]} / {key[1]}` 카테고리 상위 {len(chosen)}개 페이지를 모두 읽지 못함"
+                      f"(접속 실패·차단) — 경쟁 페이지 비교 없이 진행: " + "; ".join(skipped))
 
     def weekly_cycle(self, audit_findings: list[dict] | None = None) -> dict:
         """4단계 선형 주간 사이클: Step 0 선정·경쟁 페이지 → Planner → [Web Searcher] → Editor → Verifier → 배포."""
@@ -784,11 +878,15 @@ class GeoPipeline:
         own_pages = own_page_structures(self.repo, {**profile, "focus_pages": candidates})
         # 플래너·에디터가 같은 공략 대상을 본다 — 지표 한 벌 + Python 이 정한 `cause_type`
         planner_input = planner_target(target, previous_cycle=previous, audit_findings=audit_findings)
-        cause = str(planner_input["cause_type"])  # Python 이 정한 원인 유형 — LLM 출력이 아니다
+        cause_prior = str(planner_input["cause_type"])  # 수치만으로 정한 잠정값(플래너에는 참고로 넘긴다)
         planned: PlannerResult = self.planner.run(
             target=planner_input, competitor_page=page, own_pages=own_pages or None,
             previous_cycle=previous, brand_facts=facts, audit_findings=audit_findings)
-        print(f"    원인 유형(Python): {cause} · 격차 {len(planned.gaps)}건", flush=True)
+        # 최종 원인 유형: 플래너가 낸 격차의 유형 분포로 Python 이 정한다(LLM 출력이 아니다). 격차에 유형 표시가
+        # 없으면 잠정값 그대로다. 에디터·기록에는 이 최종값이 간다.
+        cause, cause_basis = resolve_cause_type(planner_input, planned.gaps, previous, audit_findings)
+        planner_input = {**planner_input, "cause_type": cause}
+        print(f"    원인 유형(Python): {cause} · 격차 {len(planned.gaps)}건 — {cause_basis}", flush=True)
 
         # ---- Step 2: Web Searcher (content_gap 일 때만) — 추가 검색이 필요한지는 웹 서처가 스스로 정한다
         # 이미 받아 둔 `reference`(논문·기사) 페이지는 웹 서처에 그대로 넘겨 중복 검색 없이 근거로 쓴다.
@@ -799,22 +897,37 @@ class GeoPipeline:
                      if page and page.get("page_kind") == "reference" else None)
         evidences: list[dict] = []
         web: WebSearchOutcome | None = None
-        content_mode = cause == "content_gap"
+        # 웹 서처를 돌릴지는 '새 사실이 필요한 격차가 있는가'로 정한다(원인 유형이 아니라). 격차에 유형 표시가
+        # 하나도 없을 때만 예전 기준(content_gap 일 때만)으로 돌아간다.
+        need_facts = gaps_needing_facts(planned.gaps)
+        tags = gap_tag_counts(planned.gaps)
+        tagged = bool(tags["structure"] or tags["content"] or tags["unfixable"])
+        content_mode = bool(need_facts) if tagged else cause == "content_gap"
+        if tagged and not need_facts:
+            skip_reason = "새 사실이 필요한 격차가 없음(모두 이미 가진 팩트·페이지 내용으로 메울 수 있음)"
+        else:
+            skip_reason = "geo_index(구조·색인) 수정만이라 외부 근거가 필요 없음"
         if content_mode:
             print("[4/6] 웹 서처 — 가진 근거로 충분한지 판단 중...", flush=True)
+            if need_facts:
+                print(f"    새 사실이 필요한 격차 {len(need_facts)}건", flush=True)
             if ref_page:
                 print(f"    이미 받은 참고 페이지(논문·기사) 본문을 함께 넘김: {ref_page['url']}", flush=True)
             web = self.web_searcher.run(
-                planned, cause_type=cause, target=target, brand=profile["brand"], brand_facts=facts,
+                planned, cause_type=cause, needed=True, target=target, brand=profile["brand"], brand_facts=facts,
                 cited_pages=[{k: page.get(k) for k in ("domain", "url", "title", "selection_reason", "snippet")}]
                 if page else None, competitor_page=ref_page)
             evidences = web.evidences
             verdict = "추가 웹 검색 수행" if web.search_needed else "추가 웹 검색 불필요(가진 근거로 충분)"
             print(f"    판단: {verdict} · 근거 {len(evidences)}건 — {web.reason}", flush=True)
+        elif tagged:  # 격차를 모두 가진 팩트로 메울 수 있다 — 검색하지 않는다(시간·구독 사용량 절약)
+            print("[4/6] 웹 서처 — 새 사실이 필요한 격차 없음 → 웹 검색 생략", flush=True)
         else:  # geo_index 구조·색인 수정만 — 논문·기사 검색이 필요 없다(시간·구독 사용량 절약)
             print("[4/6] 웹 서처 — geo_index(구조·태그) 수정 → 웹 검색 생략", flush=True)
         web_search = {"ran": content_mode, "search_needed": bool(web.search_needed) if web else False,
-                      "reason": (web.reason if web else "geo_index(구조·색인) 수정만이라 외부 근거가 필요 없음"),
+                      "reason": (web.reason if web else skip_reason),
+                      "skip_reason": "" if content_mode else skip_reason,
+                      "gaps_needing_facts": len(need_facts),
                       "evidence_count": len(evidences)}
         effective_facts = {**facts, "facts": facts.get("facts", []) + evidences}
         files = {f: contents.get(f, "") for f in candidates}
@@ -837,6 +950,7 @@ class GeoPipeline:
                   "scorecard": summary, "target": target, "previous_cycle": previous,
                   "competitor_page": _trace_page(page), "competitor_note": page_note,
                   "planner": planner_state(planner_input, planned), "target_file": rev.target_file,
+                  "cause_type_prior": cause_prior, "cause_type_basis": cause_basis,
                   "editable_candidates": candidates,
                   "evidence": evidences, "web_search": web_search, "web_search_skipped": not content_mode,
                   "reference_page": reference,

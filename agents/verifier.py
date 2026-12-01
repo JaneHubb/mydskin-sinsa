@@ -3,6 +3,9 @@
 플래너가 왜 그 수정을 계획했는지, 에디터가 어떤 근거로 썼는지 알지 못하는 stateless 단발 호출이다.
 먼저 파이썬 사전 체크(`prechecks.run_prechecks`)로 보호 파일 침범·금지어·HTML 깨짐·근거 인용을 보고,
 하나라도 걸리면 LLM 호출 없이 즉시 `FAIL`. 통과하면 LLM 검수자가 사실 대조·의료광고 규정을 심사한다.
+
+LLM 검수자는 판정 전에 주장별 근거 대조표(`checks`)를 먼저 남기고, `enforce_gate` 가 그 대조표로 판정을 고정한다
+(대조표에 `conflicting`·`unsupported` 가 있으면 LLM 이 `PASS` 라고 써도 `FAIL`). 반려 이력은 이 단계에 넘어오지 않는다.
 """
 from __future__ import annotations
 
@@ -44,8 +47,28 @@ class VerifierAgent(BaseAgent):
             },
             history=None,  # 에디터 대화와 완전히 분리된 단발 호출
         )
-        if d.decision == "FAIL" and not d.violations:
-            d = GateDecision(decision="FAIL", violations=[Violation(file="*", claim="", reason="검수자가 사유 없이 반려")])
-        if d.violations:
-            d = GateDecision(decision="FAIL", violations=d.violations)
-        return d, patched
+        return enforce_gate(d), patched
+
+
+# 근거 대조표에서 이 상태가 하나라도 나오면 LLM 판정과 무관하게 반려한다.
+FAILING_STATUSES = {"conflicting": "팩트와 값이 다르거나 팩트보다 강한 표현", "unsupported": "직접 뒷받침하는 팩트 없음"}
+
+
+def enforce_gate(d: GateDecision) -> GateDecision:
+    """LLM 판정을 근거 대조표(`checks`)와 맞춰 고정한다 — 대조표와 판정이 따로 놀지 않게 하는 결정적 규칙.
+
+    1. `checks` 에 `conflicting`·`unsupported` 가 있는데 그 주장이 `violations` 에 없으면 위반으로 올린다.
+    2. 위반이 하나라도 있으면 판정은 `FAIL`(LLM 이 `PASS` 라고 써도).
+    3. `FAIL` 인데 사유가 비면 사유 없는 반려로 기록한다.
+    """
+    violations = list(d.violations)
+    listed = {v.claim.strip() for v in violations}
+    for c in d.checks:
+        if c.status in FAILING_STATUSES and c.claim.strip() not in listed:
+            why = c.note.strip() or FAILING_STATUSES[c.status]
+            fact = f" (대조 팩트 {c.fact_id})" if c.fact_id else ""
+            violations.append(Violation(file=c.file or "*", claim=c.claim, reason=f"{why}{fact}"))
+            listed.add(c.claim.strip())
+    if d.decision == "FAIL" and not violations:
+        violations = [Violation(file="*", claim="", reason="검수자가 사유 없이 반려")]
+    return GateDecision(decision="FAIL" if violations else "PASS", violations=violations, checks=d.checks)

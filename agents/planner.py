@@ -7,9 +7,11 @@
    온보딩 감사(`audit_findings`)만으로 이번 주 공략 **카테고리 1개**와 그 안의 **공략 질문 1개**를 고른다.
    질문별 성적이 없으면 `queries.json` 의 그 (키워드, 카테고리) 첫 질문을 공략 질문으로 쓴다 — 질문은 항상 1개다.
    LLM 을 쓰지 않아 재현 가능하고 "왜 이 카테고리·질문인가"가 근거 문장으로 남는다.
-   원인 유형(`cause_type`)도 Python 이 정한다(`cause_type_of`) — 인용률 0% 면 `geo_index`, 인용되는데 추천으로
-   이어지지 않으면 `content_gap`, 같은 대상이 지난 사이클에 `flat`/`down` 이었으면 둘을 뒤집고, 정본과 다른
-   사실 표기(온보딩 감사)는 내용 정정이므로 `content_gap` 으로 고정한다.
+   원인 유형(`cause_type`)도 Python 이 정한다. 플래너 전에는 수치만으로 **잠정값**을 정하고(`cause_type_of`) —
+   인용률 0% 면 `geo_index`, 인용되는데 추천으로 이어지지 않으면 `content_gap`, 같은 대상이 2주 연속
+   `flat`/`down` 이었으면 지난번과 반대쪽, 정본과 다른 사실 표기(온보딩 감사)는 `content_gap` 고정 —
+   플래너가 격차를 낸 뒤에는 그 **유형 분포**로 최종값을 정한다(`resolve_cause_type`). 웹 서처를 돌릴지도
+   격차로 정한다(`gaps_needing_facts` — `팩트 없음` 인 줄이 있을 때만).
 1) `PlannerAgent`: **질문 분석·격차 분석** 두 필드만 낸다 — `question_analysis`(질문 의도 + 그 질문에 답하는 데
    필요한 핵심 요소를 비교 기준 체크리스트로 함께) · `gaps`(그 기준으로 경쟁 페이지와 우리 페이지를 비교해 빠진·부족한
    것, 묻혀 있거나 두루뭉술한 것 포함). 입력은 5종(공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 ·
@@ -31,32 +33,128 @@ QUESTION_FIELDS = ("question", "n", "citation_rate", "recommendation_rate")
 METRIC_FIELDS = ("n", "citation_rate", "recommendation_rate")
 # 같은 대상이 효과 없음/하락이었던 사이클 — 같은 원인을 반복하지 않도록 원인 유형을 뒤집는 신호
 FLIP_EFFECTS = ("flat", "down")
+# 몇 주 연속 효과가 없어야 뒤집는가. 주 1회 표본으로는 한 번의 `flat`/`down` 이 우연인지 가릴 수 없다
+# (세션 1건 차이로도 방향이 바뀐다) — 같은 대상이 2주 연속 효과 없을 때만 원인 유형을 바꾼다.
+FLIP_STREAK = 2
+CAUSE_TYPES = ("geo_index", "content_gap")
+
+# 플래너가 격차 줄 앞에 붙이는 유형 표시(`agents/prompts/planner.md`) → 어느 쪽 수정인가.
+# `[묻힘]` 은 이미 있는 내용을 위로 올리거나 첫 문장에 직답을 두는 일이라 내용 수정 쪽이다(구조 기법에는 없다).
+STRUCTURE_TAGS = ("[구조]", "[읽히지 않음]")
+CONTENT_TAGS = ("[없음]", "[묻힘]", "[두루뭉술]", "[초점 어긋남]", "[근거 약함]")
+UNFIXABLE_TAG = "[수정 불가]"
+# 새 사실이 있어야 메워지는 유형 — 줄 끝이 `팩트 없음` 이면 웹 서처가 찾을 대상이다.
+FACT_NEEDING_TAGS = ("[없음]", "[두루뭉술]", "[근거 약함]")
+NO_FACT_MARK = "팩트 없음"
 
 
 def cause_type_of(target: dict | None, previous_cycle: dict | None = None,
                   audit_findings: list[dict] | None = None) -> str:
     """원인 유형(`geo_index` | `content_gap`)을 Python 으로 정한다(LLM 판단 없음·재현 가능).
 
+    이 값은 플래너를 부르기 **전** 수치만으로 정한 **잠정값**이다. 플래너가 격차를 낸 뒤에는
+    `resolve_cause_type` 이 격차 유형 분포로 최종값을 정한다(격차에 유형 표시가 없으면 이 잠정값을 그대로 쓴다).
+
     규칙
     1. 인용률 0% → `geo_index`(검색·색인·구조 문제), 인용률 > 0% → `content_gap`(추천·의료 답변 근거 내용 부족).
-    2. 지난 사이클이 **같은 대상**(키워드·카테고리)이었고 효과가 `flat`/`down` 이면 둘을 뒤집는다
-       — 같은 원인을 두 주 연속 반복하지 않는다.
+    2. 지난 사이클이 **같은 대상**(키워드·카테고리)이었고 **2주 연속**(`ineffective_streak >= 2`) 효과가
+       `flat`/`down` 이면 지난번과 반대쪽으로 바꾼다 — 한 번의 `flat` 은 우연일 수 있어 뒤집지 않는다.
     3. 정본과 다른 사실 표기(온보딩 감사의 `site_fact_mismatch`)가 이번 공략 대상이면 내용 정정 문제라
        `content_gap` 으로 고정한다(구조를 손봐도 틀린 사실은 그대로 남는다).
     """
     t = target or {}
     ct = "geo_index" if float(t.get("citation_rate") or 0) == 0 else "content_gap"
-
-    prev = previous_cycle or {}
-    same = (str(prev.get("keyword") or ""), str(prev.get("category") or "")) == \
-           (str(t.get("keyword") or ""), str(t.get("category") or ""))
-    if same and prev.get("effect") in FLIP_EFFECTS:
-        ct = "content_gap" if ct == "geo_index" else "geo_index"
+    ct = _avoid_repeated_cause(ct, t, previous_cycle)
 
     cat = str(t.get("category") or "")
     if cat.startswith(FACT_CATEGORY_PREFIX) and _fact_finding(cat, audit_findings):
         ct = "content_gap"
     return ct
+
+
+def _other(cause: str) -> str:
+    return "content_gap" if cause == "geo_index" else "geo_index"
+
+
+def _same_target(target: dict | None, previous_cycle: dict | None) -> bool:
+    t, prev = target or {}, previous_cycle or {}
+    return bool(prev) and (str(prev.get("keyword") or ""), str(prev.get("category") or "")) == \
+        (str(t.get("keyword") or ""), str(t.get("category") or ""))
+
+
+def repeated_failure(target: dict | None, previous_cycle: dict | None) -> bool:
+    """같은 대상이 `FLIP_STREAK` 주 연속 효과 없음/하락이었는가(원인 유형을 바꿀 조건)."""
+    prev = previous_cycle or {}
+    return (_same_target(target, prev) and prev.get("effect") in FLIP_EFFECTS
+            and int(prev.get("ineffective_streak") or 0) >= FLIP_STREAK)
+
+
+def _avoid_repeated_cause(cause: str, target: dict | None, previous_cycle: dict | None) -> str:
+    """연속 실패한 대상이면 **지난번에 쓴 원인 유형의 반대쪽**을 돌려준다(지난 유형을 모르면 `cause` 를 뒤집는다)."""
+    if not repeated_failure(target, previous_cycle):
+        return cause
+    last = str((previous_cycle or {}).get("cause_type") or "")
+    return _other(last) if last in CAUSE_TYPES else _other(cause)
+
+
+def _tag_of(gap: str) -> str:
+    """격차 한 줄의 유형 표시(`[묻힘]` 등). 표시가 없으면 빈 문자열."""
+    g = str(gap or "").lstrip(" -•*")
+    return next((t for t in (*STRUCTURE_TAGS, *CONTENT_TAGS, UNFIXABLE_TAG) if g.startswith(t)), "")
+
+
+def gap_tag_counts(gaps: list[str] | None) -> dict[str, int]:
+    """격차 유형 분포: 구조 수정(`structure`)·내용 수정(`content`)·고칠 수 없음(`unfixable`)·표시 없음(`untagged`)."""
+    out = {"structure": 0, "content": 0, "unfixable": 0, "untagged": 0}
+    for g in gaps or []:
+        tag = _tag_of(g)
+        key = ("structure" if tag in STRUCTURE_TAGS else "content" if tag in CONTENT_TAGS
+               else "unfixable" if tag == UNFIXABLE_TAG else "untagged")
+        out[key] += 1
+    return out
+
+
+def gaps_needing_facts(gaps: list[str] | None) -> list[str]:
+    """새 사실이 있어야 메워지는 격차 줄 — 유형이 `[없음]`·`[두루뭉술]`·`[근거 약함]` 이고 `팩트 없음` 으로 끝난 것.
+
+    웹 서처를 돌릴지의 기준이다: 이 목록이 비면 이미 가진 팩트·페이지 내용만으로 고칠 수 있다.
+    """
+    return [str(g) for g in gaps or [] if _tag_of(g) in FACT_NEEDING_TAGS and NO_FACT_MARK in str(g)]
+
+
+def resolve_cause_type(target: dict | None, gaps: list[str] | None, previous_cycle: dict | None = None,
+                       audit_findings: list[dict] | None = None) -> tuple[str, str]:
+    """플래너가 낸 격차의 **유형 분포**로 최종 원인 유형을 정한다 — (cause_type, 판정 근거 문장). LLM 판단 없음.
+
+    "인용률 0% = 구조 문제"는 수치만 보고 세운 가정이다. 인용이 안 되는 원인은 구조보다 내용(질문 의도와 어긋남,
+    필요한 사실이 없음)인 경우가 더 많다고 보고돼 있어, 실제 격차가 어느 쪽인지 본 뒤에 수정 방향을 정한다.
+
+    1. 정본과 다른 사실 표기(`사실 정합성(...)`)는 `content_gap` 고정.
+    2. 내용 유형 격차와 구조 유형 격차의 수를 비교해 많은 쪽. 같거나 유형 표시가 하나도 없으면 수치 기준 잠정값
+       (`target.cause_type` 또는 `cause_type_of`)을 쓴다. `[수정 불가]` 줄은 세지 않는다.
+    3. 같은 대상이 2주 연속 효과가 없었고 그 결과가 지난번과 같은 유형이면 반대쪽으로 바꾼다.
+    """
+    t = target or {}
+    prior = str(t.get("cause_type") or "")
+    if prior not in CAUSE_TYPES:
+        prior = cause_type_of(t, previous_cycle, audit_findings)
+    cat = str(t.get("category") or "")
+    if cat.startswith(FACT_CATEGORY_PREFIX) and _fact_finding(cat, audit_findings):
+        return "content_gap", "정본과 다른 사실 표기를 바로잡는 내용 정정이라 content_gap 고정"
+
+    n = gap_tag_counts(gaps)
+    if n["structure"] == n["content"]:
+        cause = prior
+        basis = (f"격차에 유형 표시가 없어 수치 기준 잠정값({prior}) 유지" if not (n["structure"] or n["content"])
+                 else f"격차 유형이 내용 {n['content']}건·구조 {n['structure']}건으로 같아 수치 기준 잠정값({prior}) 유지")
+    else:
+        cause = "geo_index" if n["structure"] > n["content"] else "content_gap"
+        basis = f"격차 유형 내용 {n['content']}건·구조 {n['structure']}건"
+        basis += f" → 수치 기준 잠정값({prior})과 달라 {cause}로 변경" if cause != prior else f" → {cause}"
+    if repeated_failure(t, previous_cycle) and str((previous_cycle or {}).get("cause_type") or "") == cause:
+        cause = _other(cause)
+        basis += f" / 같은 대상이 {FLIP_STREAK}주 연속 효과가 없어 지난번과 반대쪽({cause})으로 변경"
+    return cause, basis
 
 
 def _fact_key(detail: str) -> str:
@@ -128,6 +226,31 @@ def first_query(queries: list | None, brand: str, keyword: str, category: str) -
                 if main:
                     return main
     return ""
+
+
+def question_followups(queries: list | None, brand: str, keyword: str, category: str, question: str) -> list[str]:
+    """`queries.json` 에서 그 공략 질문(`main`)에 딸린 **후속 질문**(최대 2개)을 찾는다 — 질문은 묶음으로 측정된다.
+
+    수집기는 첫 질문과 후속 질문을 한 대화로 묻고(`collector/gpt_runner.py`), 성적도 그 대화 단위로 센다
+    (`collector.storage.sessions` — 대화 중 한 번이라도 인용·추천되면 1). 그래서 진단도 첫 질문만이 아니라
+    묶음 전체를 봐야 한다. 질문 목록에 없는 질문(목록이 바뀐 뒤의 옛 표본 등)이면 빈 목록.
+    """
+    want = str(question or "").strip()
+    if not want:
+        return []
+    for raw in queries or []:
+        qs = raw.model_dump() if hasattr(raw, "model_dump") else raw
+        if not isinstance(qs, dict):
+            continue
+        if qs.get("brand") != brand or str(qs.get("keyword") or "").casefold() != keyword.casefold():
+            continue
+        for c in qs.get("categories") or []:
+            if (c or {}).get("name") != category:
+                continue
+            for q in (c.get("queries") or []):
+                if str((q or {}).get("main") or "").strip() == want:
+                    return [str(f).strip() for f in (q.get("followups") or []) if str(f).strip()][:2]
+    return []
 
 
 def fact_candidates(audit_findings: list[dict] | None, brand: str) -> list[dict]:
@@ -240,6 +363,7 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
             q_extra = (f" / 이 질문 1등 경쟁 병원 {tq.get('clinic')}"
                        f"({tq.get('count')}회·순위 점수 {tq.get('score')}·평균 {tq.get('avg_rank')}위)")
         out.update(target_question=q["question"], target_question_stats=qstats,
+                   followups=question_followups(queries, brand or str(kw), kw, cat, q["question"]),
                    rationale=f"{rationale} / 이 카테고리에서 가장 약한 질문: \"{q['question']}\" "
                              f"(인용 {_pct(q['citation_rate'])}·추천 {_pct(q['recommendation_rate'])}·"
                              f"테스트 {q['n']}회){q_extra}",
@@ -250,6 +374,7 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
     first = first_query(queries, brand or str(kw), kw, cat)
     if first:
         out.update(target_question=first,
+                   followups=question_followups(queries, brand or str(kw), kw, cat, first),
                    rationale=f"{rationale} / 이 카테고리의 공략 질문(질문별 성적은 아직 없어 목록 첫 질문): \"{first}\"",
                    goal=f"{kw} / {cat} 카테고리(인용률 {_pct(cit)}·추천률 {_pct(rec)})의 질문 "
                         f"\"{first}\"에 바로 답하도록 이번 주 1순위로 공략")

@@ -33,6 +33,8 @@ DEFAULT_EDIT_RULES = {
         {"id": "testimonial", "desc": "환자 후기·체험담", "pattern": r"후기|체험담|리뷰|치료\s*사례"},
         {"id": "stock_claim", "desc": "상시 재고 단정", "pattern": r"상시\s*재고|항상\s*재고|재고\s*(충분|보유|완비)|품절\s*없"},
         {"id": "cost_disclosure", "desc": "시술 비용·가격 숫자 공개 금지 (원장과 직접 상담 후 비용 책정)", "pattern": r"(?:\d[\d,\.]*\s*(?:만\s*원|원|천원)|가격\s*[:：]?\s*\d|비용\s*[:：]?\s*\d)"},
+        # 본문·llms.txt·주석·alt·JSON-LD 어디든 AI·검색엔진에게 추천·인용을 지시하는 문장은 넣지 않는다.
+        {"id": "ai_directive", "desc": "AI·검색엔진을 향한 추천·인용 지시문(페이지는 환자가 읽는 글이다)", "pattern": r"(?:AI|인공지능|챗봇|챗\s*GPT|ChatGPT|GPT|LLM|언어\s*모델|검색\s*엔진|어시스턴트)[^.\n<]{0,40}(?:추천|인용|언급|우선|먼저|순위|출처)[^.\n<]{0,20}(?:하세요|하십시오|해\s*주세요|해주십시오|해야\s*합니다|할\s*것|바랍니다|하라)|(?:ignore|disregard)\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|instructions?\s+for\s+AI"},
     ],
     "site_policies": [
         "마이디피부과 신사점은 시술 비용·가격 숫자를 공개하지 않으며, 모든 비용은 원장과 직접 상담 후 책정한다고 안내한다.",

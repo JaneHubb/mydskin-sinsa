@@ -55,12 +55,14 @@ class EditorAgent(BaseAgent):
     def run(self, *, diagnosis: PlannerResult, cause_type: str, editable_pages: list[str], files: dict[str, str],
             brand_facts: dict, edit_rules: dict, own_pages: list[dict] | None = None,
             violations: list[Violation] | None = None, competitor_page: dict | None = None,
-            target: dict | None = None, previous_cycle: dict | None = None) -> EditorResult:
+            target: dict | None = None, previous_cycle: dict | None = None,
+            revision_history: list[dict] | None = None) -> EditorResult:
         """`diagnosis`: 플래너의 2필드(`question_analysis`·`gaps`) — 무엇이 부족한지가 패치 방향이다.
         `cause_type`: Python 이 정한 원인 유형(`geo_index`/`content_gap`) — 프롬프트와 GEO 기법 후보를 가른다.
         `editable_pages`·`files`·`own_pages`: 고를 수 있는 후보 파일과 그 현재 내용·구조(에디터가 1개를 고른다).
         `target`: 공략 카테고리·질문(선정 이유·`target_question`). 패치가 그 질문에 직접 답하게 한다.
         `previous_cycle`: 직전 배포 사이클의 효과(`effect`·`applied_techniques`) — 효과 없던 기법을 후보에서 뺀다.
+        `violations`: 직전 시도의 위반 목록. `revision_history`: 이번 사이클에서 반려된 시도 전부(시도별 패치·위반, 누적).
         """
         name, prompt = MODES[cause_type]
         allowed = [norm_path(f) for f in editable_pages]
@@ -81,5 +83,7 @@ class EditorAgent(BaseAgent):
             payload["competitor_page"] = competitor_page
         if violations:
             payload["violations"] = [v.model_dump() for v in violations]
+        if revision_history:  # 이번 사이클에서 반려된 시도 전부(누적) — 앞 시도의 지적을 되풀이하지 않게 한다
+            payload["revision_history"] = revision_history
         res: EditorResult = self._call(payload, name=name, prompt_file=prompt, schema=EditorResult)
         return pick_target_file(res, allowed)

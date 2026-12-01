@@ -1,6 +1,7 @@
-"""웹 서처(Web Searcher) — 에디터가 쓸 외부 근거를 모으는 Step 2. `content_gap` 보강이 필요할 때만 도는 외부 근거 수집가.
+"""웹 서처(Web Searcher) — 에디터가 쓸 외부 근거를 모으는 Step 2. 새 사실이 필요할 때만 도는 외부 근거 수집가.
 
-플래너가 `cause_type == "content_gap"` 으로 진단했을 때만 호출된다(`geo_index` 구조 수정만이면 이 단계는 통째로 건너뛴다).
+파이프라인은 플래너 격차에 **새 사실이 있어야 메워지는 줄**(`팩트 없음`)이 있을 때만 이 단계를 부른다(`needed=True`) —
+원인 유형(`geo_index`/`content_gap`)과는 무관하다. 격차에 유형 표시가 없는 예전 형식이면 `content_gap` 일 때만 돈다.
 넘겨받은 것은 플래너의 2필드(`question_analysis`·`gaps`)·검증 팩트(`brand_facts`)·이미 받아 둔 참고 페이지
 (`competitor_page`, `reference` 논문·기사 본문)다. **추가 웹 검색이 필요한지는 이 단계가 스스로 판단한다** —
 가진 팩트·본문으로 `gaps`를 메울 수 있으면 `WebSearch` 없이 `evidences: []`(또는 본문 발췌)를 돌려주고,
@@ -44,16 +45,21 @@ class WebSearcherAgent(BaseAgent):
     tools = ["WebSearch", "WebFetch"]
 
     def run(self, analysis: PlannerResult, *, cause_type: str, target: dict | None, brand: str,
+            needed: bool | None = None,
             brand_facts: dict | None = None, cited_pages: list[dict] | None = None,
             competitor_page: dict | None = None) -> WebSearchOutcome:
         """`analysis`: 플래너의 2필드(`question_analysis`·`gaps`) — 파일이 아니라 '무엇이 부족한가'를 넘긴다.
-        `cause_type`: Python 이 정한 원인 유형. `content_gap` 이 아니면 검색 없이 빈 결과(이 단계 생략).
+        `cause_type`: Python 이 정한 원인 유형.
+        `needed`: 이 단계를 돌릴지 — 파이프라인이 '새 사실이 필요한 격차(`팩트 없음`)가 있는가'로 정해 넘긴다.
+        True 면 원인 유형과 무관하게 돌고, False 면 건너뛴다. None(직접 호출) 이면 예전 기준대로 `content_gap` 일 때만 돈다.
         `brand_facts`: 이미 검증된 팩트(`F...`) — 여기 있는 사실은 다시 검색하지 않는다.
         `competitor_page`: Step 0 이 이미 받아 둔 논문·의료기사(`page_kind == "reference"`) 페이지 1건 —
         본문(`text`)이 있으면 그 안에서 바로 근거를 발췌하고 같은 내용을 다시 검색하지 않는다.
         `cited_pages`: AI 답변에 이미 인용된 페이지(있으면 그 URL을 열어 문장을 확인한다).
         """
-        if cause_type != "content_gap":  # 구조·색인 수정만이면 외부 근거가 필요 없다
+        if needed is False:
+            return WebSearchOutcome(search_needed=False, reason="새 사실이 필요한 격차가 없어 외부 근거가 필요 없음")
+        if needed is None and cause_type != "content_gap":  # 구조·색인 수정만이면 외부 근거가 필요 없다
             return WebSearchOutcome(search_needed=False, reason="geo_index(구조·색인) 수정만이라 외부 근거가 필요 없음")
         payload: dict = {
             "brand": brand,
