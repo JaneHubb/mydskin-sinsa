@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -44,6 +45,152 @@ def _read_json(path: Path, default):
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return default
+
+
+# ---------------------------------------------------------------- 월간 질문 탐색(discover)
+# agents/pipeline.py 가 남기는 `reports/discover/` 문서와 `queries.meta.json` 을 읽어 대시보드용 요약으로 만든다.
+# 메타가 비어 있거나(예전 run) 없어도 남아 있는 리포트 문서에서 읽어 채운다.
+DISCOVER_SECTION = re.compile(r"^<!-- discover: (?P<site>.*?) \| (?P<keyword>.*?) -->$", re.M)
+_REP_HEAD = re.compile(r"^# 질문 탐색 리포트 — (?P<brand>.+?) \((?P<keyword>[^()]+)\) · (?P<month>\d{4}-\d{2})\s*$", re.M)
+_REP_RESULT = re.compile(r"^- \*\*결과\*\*: 메인 질문 (?P<total>\d+)개 \(유지 (?P<kept>\d+) · 추가 (?P<added>\d+) · 제거 (?P<removed>\d+)\)", re.M)
+_REP_SOURCES = re.compile(r"^- \*\*확인한 출처\*\*: (?P<count>\d+)곳(?: · 웹 검색 (?P<searches>\d+)회)?", re.M)
+_REP_CHANGE = re.compile(r"^- \*\*\[(?P<category>[^\]]+)\]\*\* (?P<question>.+?) — (?P<reason>.+)$")
+_REP_SOURCE = re.compile(r"^- (?:\*\*(?P<name>[^*]+)\*\* )?(?P<url>https?://\S+) — (?P<summary>.*)$", re.M)
+_REP_TOPIC = re.compile(r"^- (?P<topic>.+?) \((?P<category>[^)]*)\) — (?P<rest>.+)$", re.M)
+
+
+def _block(text: str, n: int) -> str:
+    """리포트의 `## n.` 섹션 본문(다음 `## ` 앞까지)."""
+    m = re.search(rf"^## {n}\.", text, re.M)
+    if not m:
+        return ""
+    nxt = re.search(r"^## ", text[m.end():], re.M)
+    return text[m.end():m.end() + nxt.start()] if nxt else text[m.end():]
+
+
+def parse_discover_report(text: str) -> dict:
+    """사람이 읽는 discover 리포트(Markdown) 한 편을 대시보드용 dict 로 읽는다(형식이 깨져도 가능한 만큼만)."""
+    out: dict = {"brand": "", "keyword": "", "month": "", "result": {}, "source_count": 0, "search_count": 0,
+                 "checked_sources": [], "changes": [], "observed_topics": []}
+    if (h := _REP_HEAD.search(text)):
+        out.update(h.groupdict())
+    if (r := _REP_RESULT.search(text)):
+        out["result"] = {k: int(v) for k, v in r.groupdict().items()}
+    if (s := _REP_SOURCES.search(text)):
+        out["source_count"], out["search_count"] = int(s["count"]), int(s["searches"] or 0)
+
+    action = None
+    labels = {"추가": "add", "제거": "remove", "유지": "keep"}
+    for raw in _block(text, 2).splitlines():
+        line = raw.strip()
+        if line.startswith("### "):
+            action = labels.get(line[4:].strip())
+            continue
+        if action and (m := _REP_CHANGE.match(line)):
+            out["changes"].append({"action": action, **m.groupdict()})
+
+    for m in _REP_TOPIC.finditer(_block(text, 3)):
+        parts = [p.strip() for p in m["rest"].split(" · ")]
+        seen = [s for s, label in (("web_trend", "웹 트렌드"), ("suggested_followups", "GPT 후속 질문")) if label in parts]
+        out["observed_topics"].append({
+            "topic": m["topic"], "category": m["category"] or "", "seen_in": seen,
+            "momentum": next((p for p in parts if p in ("surging", "steady", "fading")), "steady"),
+            "months": next((int(x) for p in parts for x in re.findall(r"누적 (\d+)개월", p)), 1)})
+
+    for m in _REP_SOURCE.finditer(_block(text, 4)):
+        out["checked_sources"].append({"site_name": m["name"] or "", "url": m["url"], "summary": m["summary"].strip()})
+    out["source_count"] = out["source_count"] or len(out["checked_sources"])
+    return out
+
+
+def _discover_reports(report_dir: Path, site_id: str) -> dict[str, dict]:
+    """reports/discover/ 에서 이 사이트의 키워드별 최신 리포트 문서를 고른다(사이트별 파일 우선, 공용 문서도 읽음)."""
+    found: dict[str, dict] = {}
+    if not report_dir.is_dir():
+        return found
+    files = list(report_dir.glob("discover_*.md"))
+    if site_id:
+        files += list(report_dir.glob(f"{site_id}_discover_*.md"))
+
+    def day(p: Path) -> str:
+        m = re.search(r"(\d{8})$", p.stem)
+        return m.group(1) if m else ""
+
+    for path in sorted(set(files), key=day, reverse=True):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        marks = list(DISCOVER_SECTION.finditer(text))
+        bodies = ([(m["site"], text[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(text)]) for i, m in enumerate(marks)]
+                  if marks else [("", text)])  # 표시가 없는 예전 문서는 사이트 구분 없이 한 편
+        for site, body in bodies:
+            if site not in ("", site_id):
+                continue
+            parsed = parse_discover_report(body)
+            kw = parsed.get("keyword") or ""
+            if not kw or kw in found:
+                continue  # 날짜 내림차순 → 먼저 만난 것이 최신
+            d = day(path)
+            found[kw] = {"date": f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 else "", "report_file": path.name,
+                         "report_text": body.strip("\n")[:12000], **parsed}
+    return found
+
+
+def discover_context(config_dir: Path, reports_dir: str | Path = "reports", site_id: str | None = None) -> dict:
+    """대시보드에 보여 줄 월간 질문 탐색 요약: 사이트의 키워드별 최신 생성일·웹 검색·확인 출처·변경·관찰 주제.
+
+    원본은 `config/sites/<사이트>/queries.meta.json` 이고, 비어 있으면 `reports/discover/` 의 리포트 문서에서 보충한다.
+    """
+    cfg = Path(config_dir)
+    profile = _read_json(cfg / "site_profile.json", {})
+    meta = _read_json(cfg / "queries.meta.json", {})
+    queries = _read_json(cfg / "queries.json", [])
+    history = _read_json(cfg / "queries.history.json", {})
+    site = site_id if site_id is not None else (cfg.name if cfg.parent.name == "sites" else "")
+    brand = profile.get("brand") or next((q.get("brand") for q in queries if q.get("brand")), "")
+    keywords = [str(q["keyword"]) for q in queries if isinstance(q, dict) and q.get("keyword")] or [str(k) for k in meta]
+    reports = _discover_reports(Path(reports_dir) / "discover", site)
+    items = []
+    for kw in keywords:
+        m = meta.get(kw) or next((v for k, v in meta.items() if str(k).casefold() == kw.casefold()), {})
+        rep = reports.get(kw) or next((v for k, v in reports.items() if k.casefold() == kw.casefold()), {})
+        h = (history.get(kw) or next((v for k, v in history.items() if str(k).casefold() == kw.casefold()), {})).get("runs") or []
+        run = h[-1] if h else {}  # 마지막 실행 요약: 메타가 오래됐어도 이번 달 추가·제거 건수는 남는다
+        if not m and not rep and not run:
+            continue  # 아직 질문 탐색을 돌리지 않은 키워드
+        sources = [s for s in (m.get("checked_sources") or rep.get("checked_sources") or []) if s.get("url")]
+        changes = m.get("changes") or rep.get("changes") or []
+        observed = m.get("observed_topics") or rep.get("observed_topics") or []
+        res = rep.get("result") or {}
+        total = res.get("total") or run.get("questions")
+        if total is None:
+            total = sum(len(c.get("queries") or []) for q in queries if str(q.get("keyword")) == kw
+                        for c in q.get("categories") or [])
+        counts = {a: res.get(a) if a in res else (run.get(a) if a in run else sum(1 for c in changes if c.get("action") == a))
+                  for a in ("kept", "added", "removed")}
+        month = (rep.get("month") or run.get("month") or str(m.get("generated_at") or "")[:7])[:7]
+        generated = rep.get("date") or (m.get("generated_at") if str(m.get("generated_at") or "")[:7] == month else "") or ""
+        source_count = len(sources) or int(run.get("checked_sources") or rep.get("source_count") or 0)
+        items.append({
+            "keyword": kw,
+            "month": month,
+            "generated_at": generated,
+            "search_count": int(m.get("web_search_requests") or rep.get("search_count") or 0),
+            "search_queries": list(m.get("web_search_queries") or [])[:6],
+            "source_count": source_count,
+            "counts": {"total": total, **counts},
+            "checked_sources": [{k: s.get(k) or "" for k in ("site_name", "url", "summary")} for s in sources],
+            "changes": [{k: c.get(k) or "" for k in ("action", "category", "question", "reason")} for c in changes],
+            "observed_topics": observed,
+            "sources_note": (f"이번 달 출처 {source_count}곳은 기록됐지만 원문 목록(리포트 파일)이 남아 있지 않습니다."
+                             if source_count > len(sources) else ""),
+            "changes_note": ("이번 달 변경 건수는 기록됐지만 상세 내역(질문·사유)이 남아 있지 않습니다."
+                             if not changes and any(counts.values()) else ""),
+            "report_file": rep.get("report_file", ""),
+            "report_text": rep.get("report_text", ""),
+        })
+    return {"site": site, "brand": brand, "keywords": items}
 
 
 def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
@@ -107,7 +254,7 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
 def merge_contexts(parts: list[tuple[str, dict]]) -> dict:
     """사이트별 점검 요약을 한 화면용으로 합친다(파일명 앞에 사이트 id)."""
     multi = len(parts) > 1
-    findings, facts, cycles, latest_by_site, queries = [], {"total": 0, "canonical": 0, "needs_review": 0}, [], [], []
+    findings, facts, cycles, latest_by_site, queries, discover = [], {"total": 0, "canonical": 0, "needs_review": 0}, [], [], [], []
     for site, c in parts:
         findings += [{**f, "file": f"{site}:{f['file']}" if multi else f["file"]} for f in c.get("findings", [])]
         for k in facts:
@@ -118,11 +265,13 @@ def merge_contexts(parts: list[tuple[str, dict]]) -> dict:
         if site_cycles:
             latest_by_site.append({**site_cycles[0], "site": site, "files": [f"{site}:{x}" if multi else x for x in site_cycles[0]["files"]]})
         queries += c.get("queries", [])
+        if c.get("discover") and c["discover"].get("keywords"):
+            discover.append({**c["discover"], "site": c["discover"].get("site") or site})
     cycles.sort(key=lambda c: c["at"], reverse=True)
     order = {"high": 0, "medium": 1, "low": 2}
     return {"findings": sorted(findings, key=lambda f: order.get(f["severity"], 3)), "facts": facts,
             "cycle": cycles[0] if cycles else None, "cycles": cycles[:30], "latest_by_site": latest_by_site,
-            "queries": queries}
+            "queries": queries, "discover": discover}
 
 
 def run_daily(*, config_dir: str | Path | None = None, data_dir: str | Path | None = None,
@@ -170,7 +319,12 @@ def run_daily(*, config_dir: str | Path | None = None, data_dir: str | Path | No
 
     # 2) 대시보드 빌드(항상) → 전용 GitHub Pages 레포 커밋/푸시(선택)
     out = reports_dir / "dashboard" / dashboard_name
-    ctx = merge_contexts([(sid, onboarding_context(c, d)) for sid, c, d in sites])
+    parts = []
+    for sid, c, d in sites:
+        part = onboarding_context(c, d)
+        part["discover"] = discover_context(c, reports_dir, site_id=sid or None)
+        parts.append((sid, part))
+    ctx = merge_contexts(parts)
     html = build_dashboard([d / "geo.db" for _, _, d in sites], out, brand=profile["brand"], context=ctx, sample=sample)
     result["dashboard"] = str(out)
     if dashboard_repo is not None:

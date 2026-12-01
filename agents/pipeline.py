@@ -6,6 +6,7 @@ run_revision_loop()만 따로 떼어 쓸 수 있다.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -17,8 +18,8 @@ from .evidence import EvidenceResearchAgent
 from .orchestrator import OrchestratorAgent
 from .prechecks import norm_path
 from .query_discovery import QueryDiscoveryAgent
-from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, save_history,
-                             update_history, write_report)
+from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, render_report,
+                             save_history, update_history)
 from .schemas import Category, Diagnosis, GateDecision, PatchSet, Plan, Query, QuerySet, Violation, Weakness
 from .strategy import StrategyAgent
 
@@ -207,6 +208,44 @@ def _suggested_followups(data_dir: str | Path | None, now: datetime, keywords: l
         conn.close()
 
 
+# ------------------------------------------------ 질문 탐색 리포트 파일(사이트별 섹션 합치기)
+# 여러 사이트가 reports/discover/ 한 폴더를 같이 쓰므로 같은 날짜 문서 안에
+# `<!-- discover: <사이트> | <키워드> -->` 표시로 섹션을 나눠 서로 덮어쓰지 않게 한다.
+DISCOVER_SECTION = re.compile(r"^<!-- discover: (?P<site>.*?) \| (?P<keyword>.*?) -->$", re.M)
+
+
+def site_id_of(config_dir: str | Path) -> str:
+    """config/sites/<사이트> 구조면 사이트 id, 아니면 빈 문자열(단일 사이트·임시 config)."""
+    parts = Path(config_dir).parts
+    return parts[-1] if len(parts) >= 2 and parts[-2] == "sites" else ""
+
+
+def _discover_doc(text: str) -> tuple[str, dict[tuple[str, str], str]]:
+    """날짜별 discover 문서 → (머리말, {(사이트, 키워드): 본문})."""
+    marks = list(DISCOVER_SECTION.finditer(text))
+    if not marks:
+        return text.strip("\n"), {}
+    head = text[:marks[0].start()].strip("\n")
+    out: dict[tuple[str, str], str] = {}
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        out[(m.group("site"), m.group("keyword"))] = text[m.end():end].strip("\n")
+    return head, out
+
+
+def upsert_discover_section(path: str | Path, site: str, keyword: str, body: str) -> Path:
+    """같은 날짜 문서에 사이트·키워드 섹션을 넣거나 교체한다(같은 실행의 다른 사이트 리포트는 남긴다)."""
+    p = Path(path)
+    head, sections = _discover_doc(p.read_text(encoding="utf-8")) if p.exists() else ("", {})
+    sections[(site, keyword)] = body.strip("\n")
+    day = p.stem.rsplit("_", 1)[-1]
+    head = head or (f"# 월간 질문 탐색 리포트 · {day[:4]}-{day[4:6]}-{day[6:8]}" if len(day) == 8 else p.stem)
+    chunks = [head] + [f"<!-- discover: {s} | {k} -->\n{b}" for (s, k), b in sections.items()]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n\n".join(chunks) + "\n", encoding="utf-8")
+    return p
+
+
 def backup_queries(path: str | Path, dest_dir: str | Path | None = None, *, now: datetime | None = None) -> Path | None:
     """queries.json 을 덮어쓰기 전에 날짜별 백업을 남긴다(지난달 질문 목록을 잃지 않도록).
 
@@ -308,21 +347,35 @@ class GeoPipeline:
                                                  "checked_sources": len(sources)})
             entry["runs"] = entry["runs"][-24:]
             meta = getattr(self.query_agent.llm, "last_meta", {}) or {}
-            report = write_report(self._reports_dir() / "discover" / f"discover_{now:%Y%m%d}.md",
-                                  brand=brand, keyword=kw, month=month, categories=cats, changes=changes,
-                                  checked_sources=sources, observed=observed, suggested=suggested.get(kw, []),
-                                  hist=entry, notes=notes, searches=meta.get("web_search_queries"),
-                                  followup_top=suggested.get(kw, []))
+            report, site_report = self._write_discover_report(
+                kw, now, render_report(brand=brand, keyword=kw, month=month, categories=cats, changes=changes,
+                                       checked_sources=sources, observed=observed, suggested=suggested.get(kw, []),
+                                       hist=entry, notes=notes, searches=meta.get("web_search_queries"),
+                                       followup_top=suggested.get(kw, [])))
             self._write_discover_meta(kw, ctx.get(kw), result, sources, changes, observed, suggested.get(kw, []),
                                       entry, meta, now)
             self.last_discover[kw] = {"questions": len(finals), "changes": changes, "checked_sources": sources,
-                                      "observed_topics": observed, "report": str(report), "notes": notes}
+                                      "observed_topics": observed, "report": str(report),
+                                      "site_report": str(site_report) if site_report else None, "notes": notes}
         save_history(hist_path, history)
         done = {s.keyword.casefold() for s in sets}
         keep = [q for q in old if q.get("brand") == brand and str(q.get("keyword", "")).casefold() not in done]
         self.config_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(keep + [s.model_dump() for s in sets], ensure_ascii=False, indent=2), encoding="utf-8")
         return sets
+
+    def _write_discover_report(self, keyword: str, now: datetime, body: str) -> tuple[Path, Path | None]:
+        """날짜별 discover 문서에 이 사이트·키워드 섹션을 합쳐 쓴다.
+
+        같은 날 `sinsa` 가 `re2omyd` 리포트를 덮어쓰지 않도록, 공용 `discover_YYYYMMDD.md` 안에
+        사이트별 섹션을 나눠 두고 사이트별 파일(`{site}_discover_YYYYMMDD.md`)도 따로 남긴다.
+        반환: (공용 문서, 사이트별 문서 | None)
+        """
+        folder = self._reports_dir() / "discover"
+        site = site_id_of(self.config_dir)
+        shared = upsert_discover_section(folder / f"discover_{now:%Y%m%d}.md", site, keyword, body)
+        own = upsert_discover_section(folder / f"{site}_discover_{now:%Y%m%d}.md", site, keyword, body) if site else None
+        return shared, own
 
     def _write_discover_meta(self, keyword: str, ctx, result, sources: list[dict], changes: list[dict],
                             observed: list[dict], suggested: list[dict], entry: dict, meta: dict,

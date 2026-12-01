@@ -47,6 +47,21 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .dlg-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
 .dlg-body{white-space:pre-wrap;font-size:13.5px;line-height:1.6;max-height:70vh;overflow-y:auto}
 .q-follow{color:var(--ink2);font-size:12px;margin-top:4px}
+.disc-site+.disc-site{border-top:1px solid var(--grid);margin-top:16px;padding-top:16px}
+.disc-title{font-weight:650;font-size:14px;margin-bottom:6px}
+.disc-kw{border:1px solid var(--grid);border-radius:8px;padding:12px 14px;margin-top:10px;background:var(--page)}
+.disc-head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin-bottom:6px}
+.disc-head .btn{margin-left:auto}
+.disc-meta{color:var(--ink2);font-size:12.5px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chip{font-size:12px;color:var(--ink2);border:1px solid var(--grid);border-radius:999px;padding:2px 9px;background:var(--surface)}
+.chip.add{border-color:var(--good);color:var(--good)}.chip.rm{border-color:var(--crit);color:var(--crit)}
+.disc-cols{display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;margin-top:6px}
+@media (max-width:760px){.disc-cols{grid-template-columns:1fr}}
+.disc-cols h3{font-size:12.5px;margin:10px 0 4px;color:var(--ink2);font-weight:600}
+.disc-list{margin:0;padding-left:16px;font-size:12.5px;line-height:1.6;white-space:normal}
+.disc-list li{margin:2px 0}
+.disc-cols a{color:var(--s1)}
 </style>
 </head>
 <body>
@@ -82,6 +97,13 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
     <input id="hSearch" type="search" placeholder="날짜(예: 2026-11-23) 또는 파일 검색" style="margin-left:auto;min-width:220px">
   </div>
   <div class="scroll"><table id="history"></table></div>
+</section>
+<section class="card" style="margin-bottom:12px" id="discCard">
+  <div class="filters" style="margin-bottom:4px">
+    <h2 style="margin:0">월간 질문 탐색 리포트 (discover)</h2>
+  </div>
+  <p class="sub" style="margin:0 0 10px">매월 1일 웹 검색으로 소비자 관심사를 다시 조사해 질문을 유지·추가·제거한 기록입니다. 출처를 누르면 실제로 열어본 원문 페이지로 이동합니다.</p>
+  <div id="discover"></div>
 </section>
 <section class="grid2">
   <div class="card"><h2>수정 필요 항목 (사이트 점검)</h2><div class="scroll"><table id="findings"></table></div></div>
@@ -123,13 +145,25 @@ for (const [k, label, color] of METRICS) {
 
 function table(id, head, rows) {
   const tb = document.getElementById(id); tb.textContent = '';
-  if (!rows.length) { tb.append(el('tr', null)).append(el('td', '데이터가 없습니다', 'empty')); return; }
+  if (!rows.length) { const tr = el('tr'); tr.append(el('td', '데이터가 없습니다', 'empty')); tb.append(tr); return; }
   const tr = el('tr'); head.forEach(([h, c]) => tr.append(el('th', h, c))); tb.append(tr);
   rows.forEach(r => { const row = el('tr'); r.forEach((v, i) => {
     const td = el('td', null, head[i][1]);
     if (v instanceof Node) td.append(v); else td.textContent = v;
     row.append(td);
   }); tb.append(row); });
+}
+
+function makeTable(head, rows) {
+  const t = el('table');
+  if (!rows.length) { const tr = el('tr'); tr.append(el('td', '데이터가 없습니다', 'empty')); t.append(tr); return t; }
+  const tr = el('tr'); head.forEach(([h, c]) => tr.append(el('th', h, c))); t.append(tr);
+  rows.forEach(r => { const row = el('tr'); r.forEach((v, i) => {
+    const td = el('td', null, head[i] ? head[i][1] : null);
+    if (v instanceof Node) td.append(v); else td.textContent = v == null ? '' : String(v);
+    row.append(td);
+  }); t.append(row); });
+  return t;
 }
 
 const SEV = {high: ['높음', '--crit'], medium: ['보통', '--warn'], low: ['낮음', '--muted']};
@@ -171,6 +205,65 @@ const renderHistory = () => {
 };
 document.getElementById('hSearch').oninput = renderHistory;
 renderHistory();
+
+// 월간 질문 탐색 리포트 (discover): 사이트별 최신 생성일·확인한 출처·질문 변경·관찰 주제
+{
+  const box = document.getElementById('discover'), sites = C.discover || [];
+  const ACTION = {add: ['추가', 'chip add'], remove: ['제거', 'chip rm'], keep: ['유지', 'chip']};
+  const MOM = {surging: '급상승', steady: '유지', fading: '하락'};
+  const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u || ''; } };
+  const linkNode = (url, label) => {
+    if (!/^https?:\/\//i.test(url || '')) return document.createTextNode(label || url || '');
+    const a = el('a', label || url); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a;
+  };
+  const changeList = items => {
+    const ul = el('ul', null, 'disc-list');
+    items.forEach(c => { const li = el('li'); li.append(el('b', `[${c.category || '-'}] `), document.createTextNode(`${c.question} — ${c.reason || ''}`)); ul.append(li); });
+    return ul;
+  };
+  if (!sites.length) box.append(el('div', '아직 월간 질문 탐색 리포트가 없습니다. 매월 1일 07:30 discover 를 돌리면 이곳에 채워집니다.', 'empty'));
+  sites.forEach(site => {
+    const blk = el('div', null, 'disc-site');
+    blk.append(el('div', `${site.site ? site.site + (site.brand ? ' · ' + site.brand : '') : (site.brand || '사이트')}`, 'disc-title'));
+    const kws = site.keywords || [];
+    if (!kws.length) blk.append(el('div', '이번 달 질문 탐색 리포트가 없습니다(discover 실행 전).', 'empty'));
+    kws.forEach(k => {
+      const card = el('div', null, 'disc-kw'), head = el('div', null, 'disc-head');
+      head.append(el('b', `${k.keyword} · ${k.month || '이번 달'}`));
+      head.append(el('span', `생성 ${k.generated_at || '기록 없음'} · 웹 검색 ${k.search_count || 0}회 · 확인한 출처 ${k.source_count || 0}곳 · 관찰 주제 ${(k.observed_topics || []).length}개`, 'disc-meta'));
+      if (k.report_text) {
+        const b = el('button', '리포트 원문', 'btn');
+        b.onclick = () => { repTitle.textContent = `질문 탐색 리포트 — ${k.keyword} (${k.month || ''})`; repBody.textContent = k.report_text; repDlg.showModal(); };
+        head.append(b);
+      }
+      card.append(head);
+      const c0 = k.counts || {}, chips = el('div', null, 'chips');
+      chips.append(el('span', `메인 질문 ${c0.total == null ? 0 : c0.total}개`, 'chip'));
+      [['add', 'added'], ['remove', 'removed'], ['keep', 'kept']].forEach(([a, key]) => chips.append(el('span', `${ACTION[a][0]} ${c0[key] || 0}`, ACTION[a][1])));
+      card.append(chips);
+      const cols = el('div', null, 'disc-cols'), left = el('div'), right = el('div');
+      left.append(el('h3', '확인한 출처 (실제로 열어본 페이지)'));
+      const src = k.checked_sources || [];
+      if (!src.length) left.append(el('div', k.sources_note || '출처 기록이 없습니다', 'empty'));
+      else { const sc = el('div', null, 'scroll'); sc.append(makeTable([['출처'], ['요약', 'wrap'], ['원문']], src.map(s => [s.site_name || hostOf(s.url), s.summary || '요약 없음', linkNode(s.url, '열기 ↗')]))); left.append(sc); }
+      right.append(el('h3', '이번 달 결정'));
+      const groups = {add: [], remove: [], keep: []};
+      (k.changes || []).forEach(c => (groups[c.action] || groups.keep).push(c));
+      if (!(k.changes || []).length) right.append(el('div', k.changes_note || '질문 변경 기록이 없습니다', 'empty'));
+      ['add', 'remove'].forEach(a => { if (groups[a].length) right.append(el('h3', `질문 ${ACTION[a][0]} ${groups[a].length}건`), changeList(groups[a])); });
+      if (groups.keep.length) { const d = el('details'); d.append(el('summary', `유지 ${groups.keep.length}건 (변경 없음)`), changeList(groups.keep)); right.append(d); }
+      const topics = k.observed_topics || [];
+      if (topics.length) {
+        right.append(el('h3', `관찰 주제 ${topics.length}개`));
+        const tw = el('div', null, 'chips');
+        topics.slice(0, 15).forEach(t => tw.append(el('span', `${t.topic} (${t.category || '-'}) · ${MOM[t.momentum] || '유지'} · 누적 ${t.months || 1}개월`, 'chip')));
+        right.append(tw);
+      }
+      cols.append(left, right); card.append(cols); blk.append(card);
+    });
+    box.append(blk);
+  });
+}
 
 // 이번 달 모니터링 질문 리스트
 {

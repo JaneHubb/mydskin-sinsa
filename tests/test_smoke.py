@@ -1776,3 +1776,123 @@ def test_discover_uses_suggested_followups_from_geo_db(tmp_path):
     assert "후속 질문" in add["reason"] and "5회" in add["reason"]
     report = Path(pipe.last_discover["re2o"]["report"]).read_text(encoding="utf-8")
     assert follow in report and "| 5 |" in report  # 리포트 5번 항목(빈도표)
+
+
+# ---------------- 월간 질문 탐색(discover) 리포트 → 대시보드 ----------------
+def _discover_llm(keyword: str, question: str) -> MockLLM:
+    return MockLLM({"query_discovery": {
+        "categories": [{"name": "정보 탐색", "queries": [{"main": question, "followups": [], "existing_ref": ""}]}],
+        "checked_sources": [{"url": f"https://example.com/{keyword}", "site_name": "예시 매체", "summary": f"{keyword} 요약"}],
+        "changes": [],
+        "observed_topics": [{"topic": f"{keyword} 주제", "category": "정보 탐색", "seen_in": ["web_trend"], "momentum": "steady"}]}})
+
+
+def test_discover_report_keeps_both_sites_in_same_day_document(tmp_path):
+    """두 사이트가 reports/discover/ 를 같이 써도 같은 날짜 리포트에서 서로를 덮어쓰지 않는다."""
+    proj = tmp_path / "proj"
+    reports = proj / "reports"
+    cfg_a, cfg_b = proj / "config" / "sites" / "re2omyd", proj / "config" / "sites" / "sinsa"
+    cfg_a.mkdir(parents=True)
+    cfg_b.mkdir(parents=True)
+    now = datetime(2026, 12, 1, 7, 30, tzinfo=KST)
+
+    def run(cfg, kw, q):
+        pipe = GeoPipeline(llm=_discover_llm(kw, q), config_dir=cfg, repo=None, publisher=None, reports_dir=reports)
+        pipe.discover_queries([kw], brand="마이디피부과 신사점", now=now)
+        return pipe
+
+    a = run(cfg_a, "re2o", "리투오 다운타임은 얼마나 돼?")
+    b = run(cfg_b, "스킨보톡스", "스킨보톡스 엠보싱은 언제 빠져?")
+    folder = reports / "discover"
+    shared = folder / "discover_20261201.md"
+    assert Path(a.last_discover["re2o"]["report"]) == shared  # 기존 경로는 그대로(호환)
+    assert Path(b.last_discover["스킨보톡스"]["site_report"]).name == "sinsa_discover_20261201.md"
+    assert (folder / "re2omyd_discover_20261201.md").exists() and (folder / "sinsa_discover_20261201.md").exists()
+
+    text = shared.read_text(encoding="utf-8")
+    assert "리투오 다운타임은 얼마나 돼?" in text and "스킨보톡스 엠보싱은 언제 빠져?" in text
+    assert text.count("<!-- discover: re2omyd | re2o -->") == 1
+
+    # 같은 사이트를 다시 돌려도 다른 사이트 섹션은 남고, 자기 섹션만 교체된다
+    run(cfg_a, "re2o", "리투오 다운타임은 얼마나 돼?")
+    text = shared.read_text(encoding="utf-8")
+    assert text.count("리투오 다운타임은 얼마나 돼?") == 1 and "스킨보톡스 엠보싱은 언제 빠져?" in text
+
+
+def _discover_meta(keyword: str, url: str, question: str, site_name: str = "네이버 블로그") -> dict:
+    return {keyword: {
+        "generated_at": "2026-12-01T07:30:00+09:00", "web_search_requests": 4,
+        "web_search_queries": [f"{keyword} 후기"],
+        "checked_sources": [{"url": url, "site_name": site_name, "summary": f"{keyword} 원리·주의점 정리"}],
+        "changes": [{"action": "add", "category": "정보 탐색", "question": question, "reason": "웹 검색에서 반복 등장"},
+                    {"action": "keep", "category": "가격·비용", "question": f"{keyword} 가격은?", "reason": "관심 유지"}],
+        "observed_topics": [{"topic": f"{keyword} 다운타임", "category": "정보 탐색",
+                             "seen_in": ["web_trend"], "momentum": "surging"}],
+        "history": {"months": ["2026-12"], "topics": 1, "questions": 2}}}
+
+
+def test_dashboard_renders_monthly_discover_report_for_each_site(tmp_path):
+    """daily_sync 가 두 사이트의 queries.meta.json 을 모아 대시보드 월간 질문 탐색 섹션에 넣는다."""
+    proj = tmp_path / "proj"
+    reports = proj / "reports"
+    sites = []
+    for sid, kw, q, url in (("re2omyd", "re2o", "리투오 다운타임은 얼마나 돼?", "https://blog.naver.com/re2o/1"),
+                            ("sinsa", "스킨보톡스", "스킨보톡스 엠보싱은 언제 빠져?", "https://cafe.naver.com/skin/9")):
+        cfg, data = proj / "config" / "sites" / sid, proj / "data" / sid
+        cfg.mkdir(parents=True)
+        data.mkdir(parents=True)
+        (cfg / "queries.json").write_text(json.dumps([{"brand": "마이디피부과 신사점", "keyword": kw, "categories": [
+            {"name": "정보 탐색", "queries": [{"main": q, "followups": []}]}]}], ensure_ascii=False), encoding="utf-8")
+        (cfg / "queries.meta.json").write_text(json.dumps(_discover_meta(kw, url, q), ensure_ascii=False), encoding="utf-8")
+        sites.append((sid, cfg, data))
+
+    out = run_daily(sites=sites, reports_dir=reports, upload=False, sample=True)
+    html = Path(out["dashboard"]).read_text(encoding="utf-8")
+    assert 'id="discover"' in html and "월간 질문 탐색 리포트 (discover)" in html
+    assert "https://blog.naver.com/re2o/1" in html and "https://cafe.naver.com/skin/9" in html  # 출처 링크
+    assert '"site": "re2omyd"' in html and '"site": "sinsa"' in html                          # 두 사이트 모두
+    assert "리투오 다운타임은 얼마나 돼?" in html and "스킨보톡스 엠보싱은 언제 빠져?" in html      # 변경 내역
+    assert "네이버 블로그" in html and '"momentum": "surging"' in html                          # 출처 이름·관찰 주제
+    assert '"web_search_requests"' not in html  # 내부 메타 키를 그대로 노출하지 않는다
+
+
+def test_dashboard_discover_falls_back_to_report_document(tmp_path):
+    """queries.meta.json 이 비어 있어도(예전 run) 남아 있는 discover 리포트 문서에서 읽어 채운다."""
+    from agents.query_tracking import render_report
+
+    proj = tmp_path / "proj"
+    reports = proj / "reports"
+    cfg, data = proj / "config" / "sites" / "sinsa", proj / "data" / "sinsa"
+    cfg.mkdir(parents=True)
+    data.mkdir(parents=True)
+    (cfg / "queries.json").write_text(json.dumps([{"brand": "마이디피부과 신사점", "keyword": "스킨보톡스", "categories": [
+        {"name": "정보 탐색", "queries": [{"main": "스킨보톡스 효과는?", "followups": []}]}]}], ensure_ascii=False),
+        encoding="utf-8")
+    (cfg / "queries.meta.json").write_text("{}", encoding="utf-8")
+    body = render_report(brand="마이디피부과 신사점", keyword="스킨보톡스", month="2026-12",
+                         categories=[{"name": "정보 탐색", "queries": [{"main": "스킨보톡스 효과는?"}]}],
+                         changes=[{"action": "add", "category": "정보 탐색", "question": "스킨보톡스 효과는?",
+                                   "reason": "최초 질문 목록 생성"}],
+                         checked_sources=[{"url": "https://hidoc.co.kr/q/1", "site_name": "하이닥", "summary": "효과 설명"}],
+                         observed=[{"topic": "스킨보톡스 효과", "category": "정보 탐색",
+                                    "seen_in": ["web_trend"], "momentum": "steady"}],
+                         suggested=[], hist={"topics": {}, "questions": {}}, notes=[], searches=["스킨보톡스 후기"])
+    doc = reports / "discover" / "sinsa_discover_20261201.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(f"<!-- discover: sinsa | 스킨보톡스 -->\n{body}", encoding="utf-8")
+
+    out = run_daily(sites=[("sinsa", cfg, data)], reports_dir=reports, upload=False, sample=True)
+    html = Path(out["dashboard"]).read_text(encoding="utf-8")
+    assert "https://hidoc.co.kr/q/1" in html and "하이닥" in html and "효과 설명" in html
+    assert '"month": "2026-12"' in html and "리포트 원문" in html
+
+
+def test_dashboard_without_discover_data_shows_empty_state(tmp_path):
+    """queries.meta.json·리포트가 없으면(첫 실행·--sample) discover 섹션이 빈 상태로 조용히 지나간다."""
+    cfg, data = tmp_path / "config", tmp_path / "data"
+    cfg.mkdir()
+    data.mkdir()
+    (cfg / "site_profile.json").write_text(json.dumps({"brand": "리주비놀"}), encoding="utf-8")
+    out = run_daily(config_dir=cfg, data_dir=data, reports_dir=tmp_path / "reports", upload=False, sample=True)
+    html = Path(out["dashboard"]).read_text(encoding="utf-8")
+    assert '"discover": []' in html and 'id="discover"' in html

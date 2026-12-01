@@ -402,12 +402,10 @@ def _fmt_change(c: dict) -> str:
     return f"- **[{c['category']}]** {c['question']} — {c['reason']}"
 
 
-def write_report(path: str | Path, *, brand: str, keyword: str, month: str, categories: list[dict], changes: list[dict],
-                 checked_sources: list[dict], observed: list[dict], suggested: list[dict], hist: dict, notes: list[str],
-                 searches: list[str] | None = None, followup_top: list[dict] | None = None) -> Path:
-    """월간 질문 탐색 리포트(Markdown). 비전문가가 10초 안에 이번 달 변경을 알 수 있게 쓴다."""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
+def render_report(*, brand: str, keyword: str, month: str, categories: list[dict], changes: list[dict],
+                  checked_sources: list[dict], observed: list[dict], suggested: list[dict], hist: dict, notes: list[str],
+                  searches: list[str] | None = None, followup_top: list[dict] | None = None) -> str:
+    """월간 질문 탐색 리포트(Markdown 본문). 비전문가가 10초 안에 이번 달 변경을 알 수 있게 쓴다."""
     kept = [c for c in changes if c["action"] == "keep"]
     added = [c for c in changes if c["action"] == "add"]
     removed = [c for c in changes if c["action"] == "remove"]
@@ -466,5 +464,12 @@ def write_report(path: str | Path, *, brand: str, keyword: str, month: str, cate
         lines += ["| 후속 질문 | 횟수 | 대화 수 | 구간 |", "| --- | ---: | ---: | --- |"]
         for s in top[:15]:
             lines.append(f"| {s.get('question')} | {s.get('count')} | {s.get('sessions', '-')} | {s.get('keyword', '')} {s.get('category', '')} |")
-    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
+
+
+def write_report(path: str | Path, **kwargs) -> Path:
+    """render_report 본문을 파일로 저장한다(기존 호출부·테스트 호환)."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(render_report(**kwargs), encoding="utf-8")
     return p

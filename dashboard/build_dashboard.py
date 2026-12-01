@@ -34,6 +34,14 @@ def _sample_conn(brand: str, days: int = 14) -> sqlite3.Connection:
     return conn
 
 
+def _normalize_context(context: dict | None) -> dict:
+    """화면이 항상 같은 키를 보도록 비어 있는 섹션을 채운다(구버전 호출부·context 없이 빌드할 때)."""
+    ctx = dict(context or {})
+    for key, empty in (("discover", []), ("cycles", []), ("latest_by_site", []), ("findings", []), ("queries", [])):
+        ctx.setdefault(key, empty)
+    return ctx
+
+
 def build_dashboard(db_path: str | Path | list, out_path: str | Path = "reports/dashboard/index.html", brand: str = "",
                     days: int = 30, context: dict | None = None, sample: bool = False) -> str:
     """db_path: 한 개 또는 여러 개(같은 브랜드의 사이트별 수집 DB를 합쳐 한 화면으로)."""
@@ -55,7 +63,7 @@ def build_dashboard(db_path: str | Path | list, out_path: str | Path = "reports/
             data, is_sample = storage.dashboard_data(conn, since), True
         finally:
             conn.close()
-    data.update(brand=brand, days=days, sample=is_sample, context=context or {},
+    data.update(brand=brand, days=days, sample=is_sample, context=_normalize_context(context),
                 generated_at=datetime.now(KST).strftime("%Y-%m-%d %H:%M KST"))
     # 수집 텍스트는 신뢰할 수 없으므로 </script> 탈출을 막고, 화면에는 textContent로만 넣는다.
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
