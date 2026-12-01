@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from .base import BaseAgent
-from .schemas import QueryDiscovery
+from .schemas import QueryDiscovery, QuestionPageMap
 
 KST = timezone(timedelta(hours=9))
 
@@ -35,3 +35,19 @@ class QueryDiscoveryAgent(BaseAgent):
                    "history": history or {},
                    "suggested_followups_top": suggested_followups_top or []}
         return self._call(payload)
+
+    def map_pages(self, questions: list[dict], pages: list[dict]) -> list[dict]:
+        """두 번째 호출: 만든 질문마다 **담당 페이지 1개**를 짝짓는다(`prompts/question_pages.md`).
+
+        질문을 만드는 호출(`run`)과 일부러 나눈다 — 질문을 만들 때 우리 사이트 정보를 주면 질문이 우리 페이지에
+        맞춰진다. 여기서는 이미 확정된 질문과 페이지 목록(파일·제목·소제목·첫머리)만 받고, 웹 검색은 쓰지 않는다.
+        반환: [{question, page, intent, fit, reason, new_page_suggestion}] — `page` 검증은 Python 이 한다.
+        """
+        payload = {"questions": [{"keyword": q.get("keyword"), "category": q.get("category"),
+                                  "question": q.get("question"), "followups": q.get("followups") or []}
+                                 for q in questions],
+                   "pages": pages}
+        res: QuestionPageMap = self._call(payload, name="question_pages", prompt_file="question_pages.md",
+                                          schema=QuestionPageMap, tools=[])
+        return [m.model_dump() for m in res.mappings]
+

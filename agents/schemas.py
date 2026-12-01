@@ -79,6 +79,23 @@ class QueryDiscovery(_Strict):
     observed_topics: list[ObservedTopic] = []
 
 
+class QuestionPage(_Strict):
+    """질문 1개의 담당 페이지. `page` 는 받은 `pages[].file` 중 하나여야 한다(Python 이 검증)."""
+
+    question: str
+    page: str
+    intent: Literal["most_cited", "most_recommended"] = "most_cited"
+    fit: Literal["good", "poor"] = "good"      # poor = 가장 가까운 페이지를 골랐지만 주제가 많이 어긋남
+    reason: str = ""
+    new_page_suggestion: str = ""              # fit 이 poor 일 때만: 새로 만들면 좋을 페이지(제안일 뿐, 사람이 정한다)
+
+
+class QuestionPageMap(_Strict):
+    """QueryDiscoveryAgent 의 두 번째 호출(질문 → 담당 페이지 짝짓기) 출력."""
+
+    mappings: list[QuestionPage] = []
+
+
 # 2. PlannerAgent (Step 0 은 agents/planner.py 의 select_target_segment — LLM 없음)
 # 원인 유형(`cause_type`)은 Python(Step 0)이 정해 파이프라인 상태에 붙인다 — 플래너 LLM 출력이 아니다.
 class PlannerResult(_Strict):

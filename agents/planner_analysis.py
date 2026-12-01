@@ -218,11 +218,13 @@ def _usable(urls: list[dict], brand_domains: list[str] | None) -> list[dict]:
 
 
 def _select_for_category(pattern: dict, summary_row: dict | None,
-                        brand_domains: list[str] | None, per_category: int) -> tuple[list[dict], list[str]]:
+                        brand_domains: list[str] | None, per_category: int,
+                        intent_override: tuple[str, str] | None = None) -> tuple[list[dict], list[str]]:
     """(선택된 대상 목록, 선정 사유 메모). 메모에는 페이지가 없어 대체한 이유를 남긴다."""
     seg = f"{pattern.get('keyword', '')} / {pattern.get('category', '')}".strip(" /")
     urls = _usable(pattern.get("top_source_urls"), brand_domains)
-    intent, basis = classify_intent(pattern.get("category", ""), summary_row, pattern)
+    # 질문별로 정해 둔 유형(인용/추천)이 있으면 카테고리 이름으로 짐작한 값보다 먼저다
+    intent, basis = intent_override or classify_intent(pattern.get("category", ""), summary_row, pattern)
     notes: list[str] = []
     chosen: list[dict] = []
 
@@ -349,7 +351,8 @@ def _question_pattern(pattern: dict, question: str, followups: list[str] | None 
 
 def category_targets(pattern: dict, summary: list[dict] | None = None, brand_domains: list[str] | None = None,
                      per_category: int = 1, target_question: str | None = None,
-                     followups: list[str] | None = None) -> tuple[list[dict], list[str]]:
+                     followups: list[str] | None = None,
+                     intent_override: tuple[str, str] | None = None) -> tuple[list[dict], list[str]]:
     """카테고리(pattern) **1개**에 대한 분석 대상과 선정 메모. 주간 파이프라인이 '이번 주 공략 카테고리'에만 쓴다.
 
     `target_question` 이 있으면 **그 질문에서 1등인 페이지**를 먼저 고른다(질문마다 인용·추천되는 페이지가 다르다).
@@ -364,7 +367,7 @@ def category_targets(pattern: dict, summary: list[dict] | None = None, brand_dom
     notes: list[str] = []
     if question:
         qpat = _question_pattern(pattern, question, followups)
-        qchosen, qnotes = (_select_for_category(qpat, seg_row, brand_domains, per_category)
+        qchosen, qnotes = (_select_for_category(qpat, seg_row, brand_domains, per_category, intent_override)
                            if qpat else ([], []))
         if qchosen:
             for c in qchosen:
@@ -372,14 +375,14 @@ def category_targets(pattern: dict, summary: list[dict] | None = None, brand_dom
                          note=f"공략 질문 \"{question}\"에서 1등인 페이지 — {c.get('note', '')}".strip(" —"))
             chosen, notes = qchosen, qnotes
         else:
-            chosen, notes = _select_for_category(pattern, seg_row, brand_domains, per_category)
+            chosen, notes = _select_for_category(pattern, seg_row, brand_domains, per_category, intent_override)
             for c in chosen:
                 c.update(question="", selection_scope="category")
             why = (f"공략 질문 \"{question}\"에 인용·추천된 경쟁 페이지가 수집되지 않아" if qpat
                    else f"공략 질문 \"{question}\"의 질문 단위 집계가 아직 없어")
             notes = [f"{why} 카테고리 1등 페이지로 대체(질문 단위 선정 실패)", *qnotes, *notes]
     else:
-        chosen, notes = _select_for_category(pattern, seg_row, brand_domains, per_category)
+        chosen, notes = _select_for_category(pattern, seg_row, brand_domains, per_category, intent_override)
         for c in chosen:
             c.update(question="", selection_scope="category")
     if chosen and notes:
@@ -783,6 +786,74 @@ def own_page_structures(repo, profile: dict, max_files: int = 4, max_text: int =
     return out
 
 
+# 훑어보기용 페이지의 본문 상한. 실제 사이트는 페이지 본문이 700~5,000자라(2026-12 기준) 이 값이면 사실상
+# 모든 페이지가 전문으로 들어간다 — 페이지가 훨씬 길어졌을 때만 앞부분으로 잘린다.
+OWN_PAGE_BRIEF_TEXT = 6000
+
+
+def own_page_overview(repo, files: list[str], profile: dict, detailed: list[str] | None = None,
+                      full_text: int = OWN_PAGE_MAX_TEXT, brief_text: int = OWN_PAGE_BRIEF_TEXT) -> list[dict]:
+    """플래너에게 보여 줄 **우리 사이트 전체**의 모습 — 수정 가능한 페이지를 하나도 빼지 않고 넘긴다.
+
+    낱말 세기로 미리 4개만 추려 보여 주면, 순위에서 밀린 페이지에 이미 있는 내용을 플래너가 "없음"으로 진단한다.
+    그래서 모든 페이지의 제목·소제목·표·FAQ 구조는 다 보여 주고, 본문만 길이를 달리한다:
+    `detailed`(낱말 관련도 상위)는 `full_text`자까지(`detail: "full"`), 나머지는 앞 `brief_text`자만
+    (`detail: "overview"`). 본문이 잘렸으면 `text_truncated` 가 True 다. 순서는 `files` 그대로.
+    """
+    if repo is None:
+        return []
+    deep = set(detailed if detailed is not None else files)
+    home = (profile.get("homepage_url") or "").rstrip("/") + "/"
+    out = []
+    for f in files:
+        try:
+            html = repo.read(f)
+        except Exception:  # noqa: BLE001 레포 읽기 실패는 그 파일만 건너뛴다
+            html = None
+        if not html:
+            continue
+        page = parse_page_structure(html, home + f, max_text=full_text if f in deep else brief_text)
+        page.pop("snippet", None)  # 본문 앞부분과 겹친다
+        out.append({"file": f, "detail": "full" if f in deep else "overview", **page})
+    return out
+
+
+def files_named_in_gaps(gaps: list[str] | None, files: list[str]) -> list[str]:
+    """플래너가 격차 줄에 적은 우리 파일들 — 처음 나온 순서대로, 중복 없이. 에디터 후보의 앞자리가 된다.
+
+    격차 줄은 `… / 우리: re2o.html 하단 한 줄 (팩트: F021)` 처럼 파일 경로를 담는다. 긴 경로부터 맞춰
+    `re2o-consultation-guide/index.html` 을 `index.html` 로 잘못 세지 않는다. 목록에 없는 파일명은 무시한다.
+    """
+    by_length = sorted({str(f) for f in files if f}, key=len, reverse=True)
+    found: list[tuple[int, int, str]] = []
+    for i, gap in enumerate(gaps or []):
+        text = str(gap)
+        for f in by_length:
+            pos = text.find(f)
+            if pos >= 0:
+                found.append((i, pos, f))
+                text = text.replace(f, " " * len(f))
+    out: list[str] = []
+    for _, _, f in sorted(found):
+        if f not in out:
+            out.append(f)
+    return out
+
+
+def category_page(profile: dict | None, target: dict | None) -> str:
+    """이번 공략 카테고리의 **담당 페이지** — `site_profile.json` 의 `category_pages`({"카테고리": "파일"})에서 찾는다.
+
+    정보성 글이 메인·시술 안내 페이지에 계속 쌓이지 않도록, 카테고리마다 그 주제만 다루는 페이지를 하나씩 정해
+    두고 자세한 설명은 그 페이지에 쓴다(한 페이지가 한 주제에 답해야 AI 답변의 출처로 쓰이기도 쉽다).
+    지정이 없거나 그 파일이 수정 가능 목록에 없으면 빈 문자열 — 그때는 예전처럼 관련도 순으로 고른다.
+    """
+    from .prechecks import editable_files, norm_path
+
+    pages = (profile or {}).get("category_pages") or {}
+    f = norm_path(str(pages.get(str((target or {}).get("category") or "")) or "")) if pages else ""
+    return f if f and f in editable_files(profile or {}) else ""
+
+
 # ----- 에디터 후보 파일 순위(Step 3 입력 준비) -----
 # 한 주에 파일 1개만 고치므로 에디터에게 모든 수정 가능 파일의 **전문**을 넘길 수는 없다(토큰). 수정 가능한 파일은
 # 전부 로컬에서 읽어 두고(비용 0), 공략 대상과의 관련도로 줄 세워 상위 몇 개만 후보로 넘긴다. 결정적으로(LLM 없이)
@@ -791,13 +862,35 @@ EDITOR_CANDIDATE_LIMIT = 4
 _TOKEN = re.compile(r"[0-9A-Za-z가-힣]{2,}")
 
 
+# 질문 문장의 낱말은 조사가 붙어 있어 페이지 본문과 그대로는 맞지 않는다('리투오가' ≠ '리투오').
+# 흔한 조사·어미를 떼고(남는 말이 2자 이상일 때만), 어느 페이지에나 나오는 말은 관련도 계산에서 뺀다.
+_PARTICLES = ("인가요", "에서는", "으로는", "보다는", "이라고", "에서", "으로", "보다", "에게", "까지", "부터", "처럼",
+              "이야", "이나", "이란", "은", "는", "이", "가", "을", "를", "의", "에", "도", "로", "와", "과", "야", "요")
+_STOPWORDS = {"요즘", "이렇게", "그렇게", "정말", "진짜", "기존", "거야", "건가", "좋은", "어떤", "어떻게", "얼마", "무엇",
+              "뭐야", "왜", "그리고", "하는", "있는", "있어", "있나", "되는", "해야", "하면", "보통", "경우", "때문"}
+
+
+def _stem(word: str) -> str:
+    """낱말 끝의 조사·어미 하나를 뗀다 — 떼고 남는 말이 2자 미만이면 그대로 둔다('효과' 를 '효' 로 만들지 않는다)."""
+    for p in _PARTICLES:
+        if word.endswith(p) and len(word) - len(p) >= 2:
+            return word[: -len(p)]
+    return word
+
+
 def _target_tokens(target: dict | None) -> list[str]:
-    """공략 대상(카테고리·공략 질문)에서 2자 이상 토큰을 뽑는다 — 파일 관련도 비교용('가격·비용' → '가격','비용')."""
+    """공략 대상(키워드·카테고리·공략 질문 묶음)에서 파일 관련도 비교용 낱말을 뽑는다.
+
+    '가격·비용' → '가격','비용' / '리투오가' → '리투오' / '스킨부스터보다' → '스킨부스터'. 조사를 떼고, 어느
+    페이지에나 나오는 말('요즘','정말' 등)은 뺀다. 후속 질문(`followups`)도 같은 대화라 함께 본다.
+    """
     t = target or {}
-    text = " ".join(str(t.get(k) or "") for k in ("category", "target_question"))
+    text = " ".join([str(t.get(k) or "") for k in ("keyword", "category", "target_question")]
+                    + [str(f) for f in (t.get("followups") or [])])
     seen: list[str] = []
-    for w in _TOKEN.findall(text):
-        if w not in seen:
+    for raw in _TOKEN.findall(text):
+        w = _stem(raw)
+        if len(w) >= 2 and w not in _STOPWORDS and raw not in _STOPWORDS and w not in seen:
             seen.append(w)
     return seen
 
@@ -806,14 +899,21 @@ def rank_editable_pages(profile: dict, contents: dict[str, str] | None = None,
                         target: dict | None = None, limit: int = EDITOR_CANDIDATE_LIMIT) -> list[str]:
     """에디터가 고를 수 있는 후보 파일(최대 `limit`개)을 순위대로 돌린다 — `focus_pages` 먼저, 그다음 관련도 순.
 
+    문서 파일(`doc_files` — 저장소의 README.md 등)은 후보에서 뺀다: 환자도 AI 답변 엔진도 읽지 않는 파일이라
+    고쳐도 인용·추천에 영향이 없고, 주제어가 많이 나와 관련도만 높게 잡혀 후보 자리를 차지한다.
+
     관련도 = 공략 대상 토큰이 파일 경로·본문(앞 40,000자)에 나오는 횟수 합. 전부 0이면 프로필 순서를 지킨다.
     이 목록이 그대로 플래너·에디터에 넘어가는 '우리 페이지'(own_pages)와 `editable_pages` 가 되므로,
     두 단계가 같은 후보 집합을 본다.
     """
-    from .prechecks import editable_files
+    from .prechecks import editable_files, norm_path
 
-    files = editable_files(profile)
+    docs = {norm_path(f) for f in (profile.get("doc_files") or [])}
+    files = [f for f in editable_files(profile) if f not in docs]
     focus = [f for f in (profile.get("focus_pages") or []) if f in files]
+    home = category_page(profile, target)  # 이 카테고리의 정보성 글을 담기로 정해 둔 페이지 → 맨 앞
+    if home in files:
+        focus = [home] + [f for f in focus if f != home]
     tokens = _target_tokens(target)
     contents = contents or {}
 
@@ -822,5 +922,5 @@ def rank_editable_pages(profile: dict, contents: dict[str, str] | None = None,
         return sum(text.count(t.casefold()) for t in tokens)
 
     order = {f: i for i, f in enumerate(files)}
-    ranked = sorted(files, key=lambda f: (0 if f in focus else 1, -score(f), order[f]))
+    ranked = sorted(files, key=lambda f: (0 if f == home else 1 if f in focus else 2, -score(f), order[f]))
     return ranked[:max(limit, 1)]

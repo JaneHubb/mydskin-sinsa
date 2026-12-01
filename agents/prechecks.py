@@ -8,6 +8,7 @@ import posixpath
 import re
 from html.parser import HTMLParser
 
+from .design_kit import design_violations, duplicate_violations
 from .schemas import Patch, Violation
 
 
@@ -177,6 +178,24 @@ def claim_text(s: str) -> str:
     return (strip_tags(s) + " " + attrs).strip()
 
 
+CHANGE_CHECK_MIN_CHARS = 1500   # 이보다 짧은 파일(새 파일 포함)은 크기 검사를 하지 않는다
+CHANGE_MIN_REMOVED = 1200       # 파일이 작아도 이만큼까지는 지울 수 있다
+CHANGE_MIN_ADDED = 4000         # 파일이 작아도 이만큼까지는 더할 수 있다
+_PIECE = re.compile(r"<[^>]*>|[^<]+")
+
+
+def changed_chars(old: str, new: str) -> tuple[int, int]:
+    """(추가된 글자 수, 삭제된 글자 수). 태그·글 조각 단위로 비교하므로 한 줄짜리 긴 HTML 도 정확히 잰다."""
+    a, b = _PIECE.findall(old or ""), _PIECE.findall(new or "")
+    added = removed = 0
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op in ("replace", "delete"):
+            removed += sum(len(x) for x in a[i1:i2])
+        if op in ("replace", "insert"):
+            added += sum(len(x) for x in b[j1:j2])
+    return added, removed
+
+
 def changed_lines(old: str, new: str) -> tuple[list[str], list[str]]:
     added, removed = [], []
     for l in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0):
@@ -235,11 +254,19 @@ def check_contents(originals: dict[str, str], new_contents: dict[str, str], prof
             if len(pat.findall(new)) > len(pat.findall(old)):
                 m = next((m for line in added if (m := pat.search(line))), None) or pat.search(new)
                 out.append(Violation(file=file, claim=_snippet(m.string, m)[:200], reason=f"금지어({rule['id']}): '{m.group(0)}'"))
-        n_old = len(old.splitlines())
         ratio = rules.get("max_changed_ratio", 0.3)
-        # 기존 줄을 대량 삭제/덮어쓰는 것만 엄격히 막고, 짧은 페이지에 새 FAQ/섹션을 추가하는 것은 40줄까지 허용한다.
-        if n_old >= 20 and (len(removed) > max(15, int(n_old * ratio)) or len(added) > max(40, int(n_old * max(ratio, 0.6)))):
-            out.append(Violation(file=file, claim=file, reason=f"변경 범위 과다(기존 삭제 {len(removed)}줄 / 추가 {len(added)}줄)"))
+        # 변경 크기는 **글자 수**로 잰다 — 한 줄에 수천 자가 들어 있는 페이지는 줄 수로는 크기를 알 수 없다.
+        # 삭제·추가 모두 파일의 `max_changed_ratio`(기본 30%)까지. 짧은 페이지에 새 FAQ/섹션을 더할 수 있도록
+        # 추가는 최소 4,000자까지는 허용한다. (글이 길다고 성적이 좋아지지 않는다 — 한 주에 크게 늘릴 이유가 없다.)
+        n_old = len(old)
+        if n_old >= CHANGE_CHECK_MIN_CHARS:
+            added_chars, removed_chars = changed_chars(old, new)
+            max_removed = max(CHANGE_MIN_REMOVED, int(n_old * ratio))
+            max_added = max(CHANGE_MIN_ADDED, int(n_old * ratio))
+            if removed_chars > max_removed or added_chars > max_added:
+                out.append(Violation(file=file, claim=file,
+                                     reason=f"변경 범위 과다(기존 삭제 {removed_chars:,}자 / 추가 {added_chars:,}자 — "
+                                            f"허용: 삭제 {max_removed:,}자 · 추가 {max_added:,}자)"))
         if file.lower().endswith((".html", ".htm")):
             if html_error_count(new) > html_error_count(old):
                 out.append(Violation(file=file, claim=file, reason="HTML 깨짐: 닫히지 않았거나 짝이 맞지 않는 태그"))
@@ -258,8 +285,9 @@ def check_contents(originals: dict[str, str], new_contents: dict[str, str], prof
 
 
 def run_prechecks(originals: dict[str, str], patches: list[Patch], brand_facts: dict, profile: dict, rules: dict,
-                  strict_omission_check: bool = False) -> tuple[list[Violation], dict[str, str]]:
-    """반환: (위반 목록, 패치 적용 후 파일 내용)."""
+                  strict_omission_check: bool = False, design_kit: dict | None = None
+                  ) -> tuple[list[Violation], dict[str, str]]:
+    """반환: (위반 목록, 패치 적용 후 파일 내용). `design_kit` 을 주면 사이트 디자인 규칙도 본다(`agents/design_kit.py`)."""
     facts = {f["fact_id"]: f for f in brand_facts.get("facts", [])}
     out: list[Violation] = []
     patched: dict[str, str] = {}
@@ -288,4 +316,7 @@ def run_prechecks(originals: dict[str, str], patches: list[Patch], brand_facts: 
         if new_words and not cited.get(file):
             out.append(Violation(file=file, claim=" ".join(sorted(new_words))[:200], reason="새 문구에 fact_id 근거 인용 없음"))
     out += check_contents(originals, patched, profile, rules, strict_omission_check)
+    for file, new in patched.items():  # 스타일 없는 클래스·표, 인라인 style, 지나치게 긴 문단
+        out += design_violations(file, originals.get(file, ""), new, design_kit)
+        out += duplicate_violations(file, originals.get(file, ""), new)
     return out, patched

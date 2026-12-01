@@ -38,7 +38,8 @@ class BaseAgent:
         self.llm = llm
 
     def _call(self, payload: dict, *, name: str | None = None, prompt_file: str | None = None,
-              schema: type[BaseModel] | None = None, history: list[dict] | None = None):
+              schema: type[BaseModel] | None = None, history: list[dict] | None = None,
+              tools: list[str] | None = None):
         """history=None 이면 완전한 stateless 단발 호출."""
         schema = schema or self.schema
         messages = list(history or []) + [{"role": "user", "content": dumps(payload)}]
@@ -46,7 +47,7 @@ class BaseAgent:
         last = ""
         for _ in range(2):
             raw = self.llm.complete(agent=name or self.name, system=system, messages=messages, schema=schema,
-                                    tools=self.tools or None)
+                                    tools=(self.tools if tools is None else tools) or None)
             try:
                 result = schema.model_validate_json(extract_json(raw))
                 if history is not None:

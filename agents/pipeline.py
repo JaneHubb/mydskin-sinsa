@@ -27,9 +27,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .planner_analysis import (category_targets, fetch_competitor_pages, own_page_structures, page_usable,
-                               rank_editable_pages, reference_page_for_searcher)
+from .planner_analysis import (category_page, category_targets, fetch_competitor_pages, own_page_structures,
+                               page_usable, rank_editable_pages, reference_page_for_searcher)
+from .question_pages import (SITE_LEVEL_FILES, all_questions, ensure_question_pages, lookup, site_inventory,
+                             site_scope)
+from .design_kit import build_design_kit, kit_problem
 from .editor import EditorAgent
+from .llm import models_used
 from .planner import (FLIP_STREAK, PlannerAgent, gap_tag_counts, gaps_needing_facts, planner_state, planner_target,
                       resolve_cause_type, select_target_segment)
 from .prechecks import editable_files, norm_path
@@ -72,7 +76,8 @@ def run_revision_loop(*, diagnosis: PlannerResult, cause_type: str, files: dict[
                       max_rejections: int = 2, strict_omission_check: bool = False,
                       competitor_page: dict | None = None, target: dict | None = None,
                       previous_cycle: dict | None = None, editable_pages: list[str] | None = None,
-                      own_pages: list[dict] | None = None) -> RevisionResult:
+                      own_pages: list[dict] | None = None, design_kit: dict | None = None,
+                      multi_file: bool = False) -> RevisionResult:
     """에디터 → 검수 반려 루프. 에디터가 후보(`editable_pages`) 중 고른 파일 1개만 검수로 넘긴다.
 
     `files` 는 후보 파일들의 현재 내용(에디터가 어느 파일을 고를지 판단하고 diff를 쓰는 근거)이다.
@@ -87,7 +92,7 @@ def run_revision_loop(*, diagnosis: PlannerResult, cause_type: str, files: dict[
     for attempt in range(max_rejections + 1):
         res = editor.run(diagnosis=diagnosis, cause_type=cause_type, editable_pages=editable, files=files,
                          brand_facts=brand_facts, edit_rules=edit_rules, own_pages=own_pages, violations=violations,
-                         revision_history=history or None,
+                         revision_history=history or None, design_kit=design_kit, multi_file=multi_file,
                          competitor_page=competitor_page, target=target, previous_cycle=previous_cycle)
         target_file = res.target_file
         patches = PatchSet(patches=res.patches)
@@ -96,7 +101,7 @@ def run_revision_loop(*, diagnosis: PlannerResult, cause_type: str, files: dict[
             decision, patched = GateDecision(decision="FAIL", violations=scope), {}
         else:
             decision, patched = verifier.review(files, patches, brand_facts, site_profile, edit_rules,
-                                                strict_omission_check)
+                                                strict_omission_check, design_kit)
         attempts.append({"attempt": attempt + 1, "target_file": target_file, "patches": patches.model_dump(),
                          "gate": decision.model_dump()})
         if decision.decision == "PASS":
@@ -251,8 +256,14 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
         lines += ["", "▶ = 이번 주 공략 카테고리"]
 
     # ---- 2. 이번 주 작업 — 플래너 · 웹 서처 · 에디터 · 검수
-    lines += ["", "## 2. 이번 주 작업 — 플래너 · 웹 서처 · 에디터 · 검수", "",
-              "### 2-1. 플래너 (질문 분석 · 격차)"]
+    lines += ["", "## 2. 이번 주 작업 — 플래너 · 웹 서처 · 에디터 · 검수", ""]
+    if "llm_models" in result:  # 어떤 모델로 돌았는지(나중에 결과를 비교할 때 필요)
+        lines += [f"- **사용 모델**: {', '.join(result['llm_models']) or '확인 못 함(Claude Code 기본 모델)'}"]
+    if (result.get("design_check") or {}).get("problem"):
+        lines += [f"- **⚠ 디자인 검사 제한**: {result['design_check']['problem']}"]
+    if lines[-1]:
+        lines.append("")
+    lines += ["### 2-1. 플래너 (질문 분석 · 격차)"]
     if target:
         intent_md = {"most_recommended": "추천형", "most_cited": "인용형"}.get(target.get("intent"),
                                                                        target.get("intent") or "-")
@@ -271,6 +282,16 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
         if target.get("followups"):  # 질문은 묶음으로 측정된다 — 진단이 본 후속 질문을 함께 남긴다
             lines.append("- **후속 질문(같은 대화)**: " + " / ".join(str(f) for f in target["followups"]))
         lines.append(f"- **이유**: {target.get('rationale') or '-'}")
+        if result.get("target_page"):  # 이 질문의 답이 있어야 하는 페이지(질문 에이전트가 짝지어 둔 표)
+            pm = result.get("page_mapping") or {}
+            how = {"agent": "질문 에이전트 지정", "manual": "사람이 지정", "fallback": "임시 지정(다음 실행에서 다시 짝지음)"}.get(
+                pm.get("source"), "카테고리 담당 페이지" if not pm else "")
+            lines.append(f"- **담당 페이지**: `{result['target_page']}`" + (f" ({how})" if how else "")
+                         + (f" — {pm['reason']}" if pm.get("reason") else ""))
+        if result.get("edit_scope"):
+            where = ("사이트 전체 — " + ", ".join(f"`{f}`" for f in result.get("editable_candidates") or [])
+                     if result["edit_scope"] == "site" else "담당 페이지 1개")
+            lines.append(f"- **수정 범위**: {where} · {result.get('edit_scope_basis') or ''}".rstrip(" ·"))
         cause = diagnosis.get("cause_type")
         lines.append(f"- **진단 원인**: {CAUSE_MD.get(cause, cause or '-')}"
                      + (f" (`{cause}`)" if cause else ""))
@@ -354,6 +375,14 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
               f"반려 {result.get('rejections', 0)}회", "- **검수 피드백**:", *_gate_feedback_md(attempts)]
 
     # ---- 3. 배포 기록
+    if result.get("new_page_suggestions"):  # 질문과 잘 맞는 페이지가 없는 경우 — 만들지는 사람이 정한다
+        lines += ["", "### 2-5. 새 페이지 제안 (사람이 정할 것)", "",
+                  "아래 질문은 딱 맞는 페이지가 없어 가장 가까운 페이지를 담당으로 두었습니다. 새 페이지를 만들지는 "
+                  "사람이 정합니다 — 만들면 `question_pages.json` 의 그 줄을 지우거나 고치세요(다음 실행에서 다시 짝짓습니다).",
+                  "", "| 카테고리 | 질문 | 지금 담당 페이지 | 제안 |", "|---|---|---|---|"]
+        for sgg in result["new_page_suggestions"]:
+            lines.append(f"| {sgg.get('category') or '-'} | {sgg.get('question') or '-'} | `{sgg.get('page') or '-'}` | "
+                         f"{sgg.get('new_page_suggestion') or sgg.get('reason') or '-'} |")
     lines += ["", "## 3. 배포 기록"]
     if pub:
         if pub.get("mode") == "dry_run":
@@ -486,6 +515,20 @@ def previous_cycle_targets(trace_dir: str | Path | None, limit: int = 8) -> list
         if t.get("keyword") and t.get("category"):
             out.append({"keyword": t["keyword"], "category": t["category"], "at": f.stem[6:]})
     return out
+
+
+def site_scope_tried(trace_dir: str | Path | None, keyword: str, limit: int = 12) -> bool:
+    """그 키워드로 '사이트 전체 검토'(메인·llms.txt·sitemap.xml)를 이미 해 본 적이 있는가(최근 기록 기준)."""
+    if not trace_dir:
+        return False
+    for f in sorted(Path(trace_dir).glob("cycle_*.json"), reverse=True)[:limit]:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if d.get("edit_scope") == "site" and (d.get("target") or {}).get("keyword") == keyword:
+            return True
+    return False
 
 
 # 효과를 판정할 최소 테스트 횟수. 이보다 적으면 세션 1건이 비율을 20%p 넘게 움직여 방향을 읽을 수 없다
@@ -766,12 +809,37 @@ class GeoPipeline:
         keep = [q for q in old if q.get("brand") == brand and str(q.get("keyword", "")).casefold() not in done]
         self.config_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(keep + [s.model_dump() for s in sets], ensure_ascii=False, indent=2), encoding="utf-8")
+        self._map_new_questions([s.model_dump() for s in sets])
         return sets
+
+    def _map_new_questions(self, query_sets: list[dict]) -> list[dict]:
+        """질문을 만든 **뒤에** 새 질문마다 담당 페이지를 짝짓는다(질문 에이전트의 두 번째 호출).
+
+        소스 레포가 연결되지 않았거나 사이트 설정이 없으면 건너뛴다 — 그때는 주간 실행이 처음 그 질문을 만날 때 짝짓는다.
+        실패해도 질문 갱신 결과는 그대로 남는다.
+        """
+        if self.repo is None or not (self.config_dir / "site_profile.json").exists():
+            return []
+        try:
+            profile = self._cfg("site_profile.json")
+            contents = {f: self.repo.read(f) or "" for f in editable_files(profile)}
+            _rows, added = ensure_question_pages(mapper=self.query_agent.map_pages, config_dir=self.config_dir,
+                                                 contents=contents, questions=all_questions(query_sets),
+                                                 category_pages=profile.get("category_pages"))
+        except Exception as e:  # noqa: BLE001 — 짝짓기 실패가 월간 질문 갱신을 무효로 만들면 안 된다
+            print(f"    질문별 담당 페이지 짝짓기 건너뜀({type(e).__name__}: {str(e)[:120]})", flush=True)
+            return []
+        if added:
+            poor = sum(1 for a in added if a.get("fit") == "poor")
+            print(f"    질문별 담당 페이지 {len(added)}건 지정(question_pages.json)"
+                  + (f" · 잘 맞는 페이지가 없는 질문 {poor}건(주간 보고서에 새 페이지 제안으로 표시)" if poor else ""),
+                  flush=True)
+        return added
 
     def _write_discover_report(self, keyword: str, now: datetime, body: str) -> tuple[Path, Path | None]:
         """날짜별 discover 문서에 이 사이트·키워드 섹션을 합쳐 쓴다.
 
-        같은 날 `sinsa` 가 `re2omyd` 리포트를 덮어쓰지 않도록, 공용 `discover_YYYYMMDD.md` 안에
+        같은 날 `skin-botox` 가 `re2omyd` 리포트를 덮어쓰지 않도록, 공용 `discover_YYYYMMDD.md` 안에
         사이트별 섹션을 나눠 두고 사이트별 파일(`{site}_discover_YYYYMMDD.md`)도 따로 남긴다.
         반환: (공용 문서, 사이트별 문서 | None)
         """
@@ -810,9 +878,20 @@ class GeoPipeline:
         chosen, notes = category_targets(pattern, summary=summary, brand_domains=own_domains,
                                         per_category=COMPETITOR_FALLBACKS,
                                         target_question=target.get("target_question"),
-                                        followups=target.get("followups"))
+                                        followups=target.get("followups"),
+                                        intent_override=((target["intent"], target.get("intent_basis") or "")
+                                                         if target.get("intent_source") == "question" else None))
         if not chosen:
-            reason = notes[0] if notes else "이 카테고리에서 인용된 URL 자체가 수집되지 않음"
+            # 질문 단위에서 못 찾아 카테고리로 내려갔는데 거기에도 없는 경우다 — "카테고리 1등으로 대체"라는
+            # 중간 메모를 그대로 내보내면 대체에 성공한 것처럼 읽히므로, 실제 결과를 적는다.
+            own_only = next((n for n in notes if "우리 도메인" in n), "")
+            if own_only:
+                reason = own_only
+            elif target.get("target_question"):
+                reason = ("공략 질문에도, 이 카테고리 전체에도 인용·추천된 다른 페이지가 수집되지 않음"
+                          "(ChatGPT가 이 질문들에 웹 출처 없이 답했거나, 출처 기록이 남지 않았을 수 있음)")
+            else:
+                reason = "이 카테고리에서 인용된 URL 자체가 수집되지 않음"
             return None, f"`{key[0]} / {key[1]}` 카테고리에 쓸 수 있는 경쟁 URL 없음 — {reason}"
         # 1등부터 한 건씩 읽는다. 차단 화면·빈 본문이면 그 페이지를 비교 대상으로 쓰지 않고 다음 순위를 읽는다
         # (수집 실패한 페이지와 비교하면 플래너가 없는 내용을 근거로 격차를 쓴다). 쓸 수 있는 1건에서 멈춘다.
@@ -830,6 +909,37 @@ class GeoPipeline:
             skipped.append(f"{cand['url']} ({why})")
         return None, (f"`{key[0]} / {key[1]}` 카테고리 상위 {len(chosen)}개 페이지를 모두 읽지 못함"
                       f"(접속 실패·차단) — 경쟁 페이지 비교 없이 진행: " + "; ".join(skipped))
+
+    def _question_page(self, profile: dict, target: dict, contents: dict[str, str]) -> tuple[dict | None, list[dict]]:
+        """(공략 질문의 담당 페이지 줄, 이 키워드에서 새 페이지가 제안된 질문들).
+
+        담당 페이지가 아직 없는 질문은 여기서 질문 에이전트의 짝짓기 호출로 채운다(이 키워드의 질문을 한 번에).
+        짝짓기가 실패해도 가장 가까운 페이지로 채워지므로 사이클은 멈추지 않는다.
+        """
+        kw, question = target.get("keyword") or "", str(target.get("target_question") or "").strip()
+        if not question:
+            return None, []
+        questions = all_questions(self._query_sets(), kw)
+        questions.append({"keyword": kw, "category": target.get("category") or "", "question": question,
+                          "followups": target.get("followups") or []})
+        rows, added = ensure_question_pages(mapper=self.query_agent.map_pages, config_dir=self.config_dir,
+                                            contents=contents, questions=questions,
+                                            category_pages=profile.get("category_pages"))
+        if added:
+            print(f"    질문별 담당 페이지 {len(added)}건 새로 지정(question_pages.json)", flush=True)
+        html = [f for f in contents if f.lower().endswith((".html", ".htm"))]
+        suggestions = [{k: r.get(k) for k in ("category", "question", "page", "new_page_suggestion", "reason")}
+                       for r in rows if r.get("keyword") in ("", kw) and r.get("fit") == "poor"]
+        return lookup(rows, kw, question, html), suggestions
+
+    def _own_pages(self, profile: dict, files: list[str], contents: dict[str, str]) -> list[dict]:
+        """플래너·에디터에게 보여 줄 우리 쪽 자료 — 고칠 파일만. HTML 은 구조로, 텍스트 파일은 원문 그대로."""
+        html = [f for f in files if f.lower().endswith((".html", ".htm"))]
+        out = own_page_structures(self.repo, {**profile, "focus_pages": html, "editable_pages": []},
+                                  max_files=max(len(html), 1)) if html else []
+        out += [{"file": f, "text": (contents.get(f) or "")[:12000], "text_truncated": len(contents.get(f) or "") > 12000}
+                for f in files if f not in html]
+        return out
 
     def weekly_cycle(self, audit_findings: list[dict] | None = None) -> dict:
         """4단계 선형 주간 사이클: Step 0 선정·경쟁 페이지 → Planner → [Web Searcher] → Editor → Verifier → 배포."""
@@ -856,8 +966,32 @@ class GeoPipeline:
         if target.get("target_question"):
             print(f"    공략 질문: {target['target_question']}", flush=True)
 
+        # ---- Step 0 (Python): 공략 질문의 **담당 페이지** — 질문 에이전트가 짝지어 둔 표에서 찾는다
+        contents = {f: self.repo.read(f) or "" for f in editable_files(profile)}
+        page_entry, new_pages = self._question_page(profile, target, contents)
+        target_page = (page_entry or {}).get("page") or category_page(profile, target) or next(
+            iter(rank_editable_pages(profile, contents, target, limit=1)), "")
+        if page_entry and page_entry.get("intent") in ("most_cited", "most_recommended"):
+            if page_entry["intent"] != target.get("intent"):
+                print(f"    질문 유형: {target.get('intent')} → {page_entry['intent']}(질문별 지정)", flush=True)
+            target.update(intent=page_entry["intent"], intent_basis="질문별 지정", intent_source="question")
+        print(f"    담당 페이지: {target_page or '없음'}"
+              + (f" — {page_entry.get('reason')}" if page_entry and page_entry.get("reason") else ""), flush=True)
+        if page_entry and page_entry.get("fit") == "poor":
+            print(f"    ⚠ 이 질문과 잘 맞는 페이지가 없음 — 새 페이지 제안: "
+                  f"{page_entry.get('new_page_suggestion') or '(제안 없음)'} (만들지는 사람이 정함)", flush=True)
+        # 수정 범위: 사이트 자체가 안 잡히면 메인·llms.txt·sitemap.xml 전체 검토, 아니면 담당 페이지 1개
+        site_files = [f for f in SITE_LEVEL_FILES if (contents.get(f) or "").strip()]
+        scope, scope_basis = site_scope(summary, target["keyword"], site_scope_tried(self.trace_dir, target["keyword"]),
+                                        MIN_EFFECT_SAMPLE)
+        if scope == "site" and (not site_files or target.get("kind") == "fact" or not target.get("target_question")):
+            scope, scope_basis = "page", "사이트 전체 검토 대상 파일이 없거나 사실 표기 수정이라 담당 페이지를 고침"
+        print(f"    수정 범위: {'사이트 전체(' + ', '.join(site_files) + ')' if scope == 'site' else '담당 페이지 1개'}"
+              f" — {scope_basis}", flush=True)
+
         # ---- Step 0 (Python): 그 카테고리의 1등 경쟁 페이지 1건만 끝까지 읽는다
-        print("[2/6] 이번 주 공략 카테고리의 1등 경쟁 페이지 1건 읽는 중...", flush=True)
+        print("[2/6] 이번 주 공략 질문의 1등 경쟁 페이지 1건 읽는 중..." if target.get("target_question")
+              else "[2/6] 이번 주 공략 카테고리의 1등 경쟁 페이지 1건 읽는 중...", flush=True)
         own_domains = list(profile.get("brand_domains") or []) or [profile.get("homepage_url") or ""]
         page, page_note = self._target_competitor_page(competitors, summary, own_domains, target)
         if page:
@@ -872,12 +1006,15 @@ class GeoPipeline:
 
         # ---- Step 1: Planner (질문 분석·격차 — 파일은 고르지 않는다)
         print("[3/6] 플래너 — 질문 분석·격차 작성 중...", flush=True)
-        # 에디터가 고를 후보 파일(최대 4개)을 같은 순서로 플래너·에디터에 넘긴다 — 로컬 읽기만 하고 LLM 은 쓰지 않는다.
-        contents = {f: self.repo.read(f) or "" for f in editable_files(profile)}
-        candidates = rank_editable_pages(profile, contents, target)
-        own_pages = own_page_structures(self.repo, {**profile, "focus_pages": candidates})
+        # 플래너가 보는 우리 쪽 자료는 **고칠 파일뿐**이다: 평소엔 담당 페이지 1개, 사이트 전체 검토일 때는
+        # 메인·llms.txt·sitemap.xml 과 "어느 페이지가 어디에 올라 있는지" 사실표(Python 이 센다).
+        candidates = site_files if scope == "site" else ([target_page] if target_page else [])
+        own_pages = self._own_pages(profile, candidates, contents)
         # 플래너·에디터가 같은 공략 대상을 본다 — 지표 한 벌 + Python 이 정한 `cause_type`
         planner_input = planner_target(target, previous_cycle=previous, audit_findings=audit_findings)
+        planner_input.update(target_page=target_page, edit_scope=scope, edit_scope_basis=scope_basis)
+        if scope == "site":
+            planner_input["site_inventory"] = site_inventory(contents)
         cause_prior = str(planner_input["cause_type"])  # 수치만으로 정한 잠정값(플래너에는 참고로 넘긴다)
         planned: PlannerResult = self.planner.run(
             target=planner_input, competitor_page=page, own_pages=own_pages or None,
@@ -885,6 +1022,8 @@ class GeoPipeline:
         # 최종 원인 유형: 플래너가 낸 격차의 유형 분포로 Python 이 정한다(LLM 출력이 아니다). 격차에 유형 표시가
         # 없으면 잠정값 그대로다. 에디터·기록에는 이 최종값이 간다.
         cause, cause_basis = resolve_cause_type(planner_input, planned.gaps, previous, audit_findings)
+        if scope == "site":  # 사이트 전체 검토는 색인·구조 작업이다(본문에 새 주장을 쓰는 주가 아니다)
+            cause, cause_basis = "geo_index", f"사이트 전체 검토 — {scope_basis}"
         planner_input = {**planner_input, "cause_type": cause}
         print(f"    원인 유형(Python): {cause} · 격차 {len(planned.gaps)}건 — {cause_basis}", flush=True)
 
@@ -902,8 +1041,10 @@ class GeoPipeline:
         need_facts = gaps_needing_facts(planned.gaps)
         tags = gap_tag_counts(planned.gaps)
         tagged = bool(tags["structure"] or tags["content"] or tags["unfixable"])
-        content_mode = bool(need_facts) if tagged else cause == "content_gap"
-        if tagged and not need_facts:
+        content_mode = (bool(need_facts) if tagged else cause == "content_gap") and scope != "site"
+        if scope == "site":
+            skip_reason = "사이트 전체 검토(메인·llms.txt·sitemap.xml)라 외부 근거가 필요 없음"
+        elif tagged and not need_facts:
             skip_reason = "새 사실이 필요한 격차가 없음(모두 이미 가진 팩트·페이지 내용으로 메울 수 있음)"
         else:
             skip_reason = "geo_index(구조·색인) 수정만이라 외부 근거가 필요 없음"
@@ -933,14 +1074,18 @@ class GeoPipeline:
         files = {f: contents.get(f, "") for f in candidates}
 
         # ---- Step 3(Editor: 파일 1개 선택) → Step 4(Verifier): 반려되면 에디터가 고쳐 다시 낸다
-        print(f"[5/6] 에디터 — 후보 {len(candidates)}개 중 수정할 파일 선택·패치 생성·검수 중"
-              f"({', '.join(candidates)})", flush=True)
+        print(f"[5/6] 에디터 — {', '.join(candidates) or '수정할 파일 없음'} 패치 생성·검수 중", flush=True)
+        design_kit = build_design_kit(self.repo, files)
+        design_note = kit_problem(design_kit, files)
+        if design_note:  # 조용히 건너뛰지 않는다 — 디자인이 날것으로 나갈 수 있으니 사람이 알아야 한다
+            print(f"    ⚠ 디자인 검사 제한: {design_note}", flush=True)
         rev = run_revision_loop(diagnosis=planned, cause_type=cause, files=files, brand_facts=effective_facts,
                                 edit_rules=rules, site_profile=profile, editor=self.editor,
                                 verifier=self.verifier, max_rejections=self.max_rejections,
                                 strict_omission_check=self.strict_omission_check,
                                 competitor_page=page, target=planner_input, previous_cycle=previous,
-                                editable_pages=candidates, own_pages=own_pages)
+                                editable_pages=candidates, own_pages=own_pages,
+                                design_kit=design_kit, multi_file=scope == "site")
         print(f"    검수 완료: {rev.decision} (반려 {rev.rejections}회) · 수정 파일: {rev.target_file or '없음'}",
               flush=True)
         applied = applied_technique_ids((rev.patches.model_dump() if rev.patches else {}).get("patches"))
@@ -951,10 +1096,16 @@ class GeoPipeline:
                   "competitor_page": _trace_page(page), "competitor_note": page_note,
                   "planner": planner_state(planner_input, planned), "target_file": rev.target_file,
                   "cause_type_prior": cause_prior, "cause_type_basis": cause_basis,
-                  "editable_candidates": candidates,
+                  "editable_candidates": candidates, "target_page": target_page, "page_mapping": page_entry,
+                  "edit_scope": scope, "edit_scope_basis": scope_basis, "new_page_suggestions": new_pages,
+                  "target_files": sorted({norm_path(p.file) for p in (rev.patches.patches if rev.patches else [])}),
                   "evidence": evidences, "web_search": web_search, "web_search_skipped": not content_mode,
                   "reference_page": reference,
                   "applied_techniques": applied,
+                  "design_check": {"stylesheets": design_kit.get("stylesheets") or [],
+                                   "classes": len(design_kit.get("classes") or []),
+                                   "paragraph_limit": design_kit.get("paragraph_limit"), "problem": design_note},
+                  "llm_models": models_used(self.planner.llm),
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
 
         # ---- Step 5 (Python Publisher): 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).

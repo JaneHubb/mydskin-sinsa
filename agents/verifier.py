@@ -22,10 +22,11 @@ class VerifierAgent(BaseAgent):
     schema = GateDecision
 
     def review(self, originals: dict[str, str], patches: PatchSet, brand_facts: dict, site_profile: dict,
-               edit_rules: dict, strict_omission_check: bool = False) -> tuple[GateDecision, dict[str, str]]:
+               edit_rules: dict, strict_omission_check: bool = False,
+               design_kit: dict | None = None) -> tuple[GateDecision, dict[str, str]]:
         """원본 vs diff + brand_facts만 대조. 반환: (판정, 패치 적용 후 파일 내용)."""
         violations, patched = run_prechecks(originals, patches.patches, brand_facts, site_profile, edit_rules,
-                                            strict_omission_check)
+                                            strict_omission_check, design_kit)
         if violations:  # 사전 체크 실패 시 LLM 호출 없이 즉시 반려
             return GateDecision(decision="FAIL", violations=violations), patched
         changes, cited = [], {}

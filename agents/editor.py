@@ -20,6 +20,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from .base import BaseAgent
+from .design_kit import editor_kit
 from .editor_techniques import select_candidate_techniques
 from .prechecks import norm_path
 from .schemas import EditorResult, Patch, PlannerResult, Violation
@@ -30,7 +31,7 @@ _KST = timezone(timedelta(hours=9))
 MODES = {"geo_index": ("editor_html", "editor_html.md"), "content_gap": ("editor_content", "editor_content.md")}
 
 
-def pick_target_file(res: EditorResult, editable_pages: list[str]) -> EditorResult:
+def pick_target_file(res: EditorResult, editable_pages: list[str], multi_file: bool = False) -> EditorResult:
     """에디터가 고른 `target_file` 을 후보(`editable_pages`)로 검증해 파일 1개만 남긴다.
 
     - 고른 파일이 후보 밖이거나 비었으면 패치에 적힌 파일 중 후보에 있는 것으로 되돌린다(안전한 대체).
@@ -41,6 +42,14 @@ def pick_target_file(res: EditorResult, editable_pages: list[str]) -> EditorResu
     chosen = norm_path(res.target_file) if res.target_file else ""
     if chosen not in allowed:
         chosen = next((norm_path(p.file) for p in patches if norm_path(p.file) in allowed), "")
+    if multi_file:  # 사이트 전체 검토(메인·llms.txt·sitemap.xml): 받은 파일마다 패치 1개씩 허용
+        kept, seen = [], set()
+        for p in patches:
+            f = norm_path(p.file)
+            if f in allowed and f not in seen:
+                seen.add(f)
+                kept.append(p)
+        return EditorResult(target_file=chosen if kept else "", patches=kept)
     kept = [p for p in patches if chosen and norm_path(p.file) == chosen][:1]  # 파일 1개 원칙
     return EditorResult(target_file=chosen, patches=kept)
 
@@ -56,7 +65,8 @@ class EditorAgent(BaseAgent):
             brand_facts: dict, edit_rules: dict, own_pages: list[dict] | None = None,
             violations: list[Violation] | None = None, competitor_page: dict | None = None,
             target: dict | None = None, previous_cycle: dict | None = None,
-            revision_history: list[dict] | None = None) -> EditorResult:
+            revision_history: list[dict] | None = None, design_kit: dict | None = None,
+            multi_file: bool = False) -> EditorResult:
         """`diagnosis`: 플래너의 2필드(`question_analysis`·`gaps`) — 무엇이 부족한지가 패치 방향이다.
         `cause_type`: Python 이 정한 원인 유형(`geo_index`/`content_gap`) — 프롬프트와 GEO 기법 후보를 가른다.
         `editable_pages`·`files`·`own_pages`: 고를 수 있는 후보 파일과 그 현재 내용·구조(에디터가 1개를 고른다).
@@ -79,6 +89,8 @@ class EditorAgent(BaseAgent):
         candidates = select_candidate_techniques(cause_type, (target or {}).get("intent"), previous_cycle)
         if candidates:  # Python 사전 필터링 결과 — 에디터는 이 목록 안에서만 고른다
             payload["candidate_techniques"] = candidates
+        if design_kit is not None:  # 이 사이트에서 쓸 수 있는 클래스·스타일 있는 태그·보통 문단 길이
+            payload["design_kit"] = editor_kit(design_kit)
         if competitor_page:
             payload["competitor_page"] = competitor_page
         if violations:
@@ -86,4 +98,4 @@ class EditorAgent(BaseAgent):
         if revision_history:  # 이번 사이클에서 반려된 시도 전부(누적) — 앞 시도의 지적을 되풀이하지 않게 한다
             payload["revision_history"] = revision_history
         res: EditorResult = self._call(payload, name=name, prompt_file=prompt, schema=EditorResult)
-        return pick_target_file(res, allowed)
+        return pick_target_file(res, allowed, multi_file)

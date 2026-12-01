@@ -16,7 +16,8 @@
    필요한 핵심 요소를 비교 기준 체크리스트로 함께) · `gaps`(그 기준으로 경쟁 페이지와 우리 페이지를 비교해 빠진·부족한
    것, 묻혀 있거나 두루뭉술한 것 포함). 입력은 5종(공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 ·
    검증 팩트·감사)뿐이다. 원인 유형(`cause_type`)은 Python 이 정해 **파이프라인 상태**(`planner_state`)에 붙이고
-   LLM 에는 출력을 요구하지 않는다. **어느 파일을 어떻게 고칠지는 에디터가 정한다** — 플래너는 파일을 고르지 않는다.
+   LLM 에는 출력을 요구하지 않는다. **어느 파일을 어떻게 고칠지는 에디터가 정한다** — 플래너는 수정 가능한 페이지를
+   전부 보고 격차 줄에 해당 파일을 적을 뿐이고(그 파일들이 에디터 후보의 앞자리가 된다), 고칠 1개는 에디터가 고른다.
    성적표(`summary`)는 0단계 선정과 보고서 `## 1. 현재 성적표`에만 쓰고 LLM 에는 넘기지 않는다 — 공략 대상(`target`)이
    그 카테고리·질문의 `n`·인용률·추천률을 이미 담고 있다.
 """
@@ -253,6 +254,19 @@ def question_followups(queries: list | None, brand: str, keyword: str, category:
     return []
 
 
+def recorded_followups(question_stats: list[dict] | None, keyword: str, category: str, question: str) -> list[str]:
+    """그 공략 질문 뒤에 **실제로 이어 물은** 후속 질문(최대 2개) — 수집 기록(`storage.question_stats`)에서 온다.
+
+    질문 목록은 매달 조금씩 바뀌는데 성적은 지난 대화로 쌓인다. 목록에서만 찾으면 문장이 바뀌거나 빠진 질문은
+    후속 질문이 비어 첫 질문만 진단하게 된다 — 그래서 기록을 먼저 보고, 기록에 없을 때만 목록에서 찾는다.
+    """
+    want = str(question or "").strip()
+    for q in question_stats or []:
+        if (q.get("keyword"), q.get("category")) == (keyword, category) and str(q.get("question") or "").strip() == want:
+            return [str(f).strip() for f in (q.get("followups") or []) if str(f).strip()][:2]
+    return []
+
+
 def fact_candidates(audit_findings: list[dict] | None, brand: str) -> list[dict]:
     """온보딩 감사의 `site_fact_mismatch`(정본과 다른 사실 표기)를 후보 항목으로 바꾼다(LLM 미사용).
 
@@ -363,7 +377,8 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
             q_extra = (f" / 이 질문 1등 경쟁 병원 {tq.get('clinic')}"
                        f"({tq.get('count')}회·순위 점수 {tq.get('score')}·평균 {tq.get('avg_rank')}위)")
         out.update(target_question=q["question"], target_question_stats=qstats,
-                   followups=question_followups(queries, brand or str(kw), kw, cat, q["question"]),
+                   followups=(recorded_followups(question_stats, kw, cat, q["question"])
+                              or question_followups(queries, brand or str(kw), kw, cat, q["question"])),
                    rationale=f"{rationale} / 이 카테고리에서 가장 약한 질문: \"{q['question']}\" "
                              f"(인용 {_pct(q['citation_rate'])}·추천 {_pct(q['recommendation_rate'])}·"
                              f"테스트 {q['n']}회){q_extra}",

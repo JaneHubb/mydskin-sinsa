@@ -91,7 +91,7 @@ class ClaudeCodeLLM:
     """
 
     def __init__(self, model: str | None = None, cli: str | None = None, timeout_s: float | None = None):
-        self.model = model or os.getenv("CLAUDE_CLI_MODEL") or "opus"  # 미지정 시 최상위 구독 모델(opus) 고정
+        self.model = model or os.getenv("CLAUDE_CLI_MODEL") or None  # 미지정 시 Claude Code 기본 모델
         self.cli = cli or os.getenv("CLAUDE_CLI_PATH", "claude")
         self.timeout_s = timeout_s or float(os.getenv("CLAUDE_CLI_TIMEOUT", "600"))
         self.last_meta: dict = {}
@@ -158,7 +158,9 @@ class ClaudeCodeLLM:
         searches = [c["input"].get("query") for c in tool_calls if c["name"] == "WebSearch" and isinstance(c["input"], dict)]
         self.last_meta = {"agent": agent, "tools": list(tools or []), "web_search_requests": len(searches),
                           "web_search_queries": searches, "tool_calls": len(tool_calls),
-                          "num_turns": out.get("num_turns"), "duration_ms": out.get("duration_ms")}
+                          "num_turns": out.get("num_turns"), "duration_ms": out.get("duration_ms"),
+                          # 실제로 답한 모델(claude CLI 가 알려 주는 값). 없으면 지정한 모델 이름
+                          "models": sorted((out.get("modelUsage") or {}).keys()) or ([self.model] if self.model else [])}
         self.calls_meta.append(self.last_meta)
         return out["result"]
 
@@ -173,3 +175,16 @@ def get_llm(backend: str | None = None) -> LLMClient:
     if backend == "mock":
         return MockLLM({})
     raise ValueError(f"알 수 없는 LLM_BACKEND: {backend}")
+
+
+def models_used(llm) -> list[str]:
+    """이번 실행에서 실제로 쓰인 모델 이름(리포트·트레이스 기록용). 알 수 없으면 빈 목록."""
+    seen: list[str] = []
+    for meta in getattr(llm, "calls_meta", None) or []:
+        for m in meta.get("models") or []:
+            if m and m not in seen:
+                seen.append(m)
+    if not seen and getattr(llm, "model", None):
+        seen.append(str(llm.model))
+    return seen
+
