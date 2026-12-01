@@ -15,7 +15,7 @@ AI(ChatGPT)가 피부과 관련 질문에 답할 때 **마이디피부과 신사
 | **①** | **온보딩** (최초 1회) | 사이트 구조 읽고 수정 범위·팩트·금지규칙 세팅 | [`agents/onboarding.py`](agents/onboarding.py) | - |
 | **②** | **질문 탐색** (월 1회) | 웹 트렌드 + 지난달 GPT 후속 질문으로 기존 질문을 유지·추가·제거 (2달 규칙) | [`agents/query_discovery.py`](agents/query_discovery.py)<br>[`agents/query_tracking.py`](agents/query_tracking.py) | [`query_discovery.md`](agents/prompts/query_discovery.md) |
 | **③** | **자동 측정** (매시) | ChatGPT 브라우저로 질문·수집해 `geo.db` 적재 (모델 0회) | [`collector/gpt_runner.py`](collector/gpt_runner.py)<br>[`collector/storage.py`](collector/storage.py) | - |
-| **④** | **주간 진단** (주 1회) | 최근 7일 인용 URL을 질문 의도(인용형/추천형)에 맞춰 골라 **페이지 전체**(소제목·표·FAQ·본문 8,000자)를 우리 페이지와 비교해 약점 도출 | [`agents/diagnosis.py`](agents/diagnosis.py) | [`diagnosis.md`](agents/prompts/diagnosis.md) |
+| **④** | **주간 진단** (주 1회) | 최근 7일 인용 URL을 질문 의도(인용형/추천형)에 맞춰 골라 **구간별 1등 페이지 하나를 끝까지**(소제목·표·FAQ·본문 최대 30,000자) 우리 페이지와 비교해 약점 도출 | [`agents/diagnosis.py`](agents/diagnosis.py) | [`diagnosis.md`](agents/prompts/diagnosis.md) |
 | **⬆** | **오케스트레이터 ① 플래닝** | 약점을 보고 수정 파일·허용 팩트·담당(`html` vs `content`) 지정 | [`agents/orchestrator.py`](agents/orchestrator.py) | [`orchestrator_planning.md`](agents/prompts/orchestrator_planning.md) |
 | **➕** | *(플래닝이 `content` 배정 시만)* **외부 근거 수집** | 논문·의료기사·인용 출처·공식 채널 4곳(블로그·유튜브·Threads·인스타) 검색 (`html`만 있으면 생략) | [`agents/evidence.py`](agents/evidence.py) | [`evidence_research.md`](agents/prompts/evidence_research.md) |
 | **⑤** | **주간 수정 (수정 전략)** | HTML 가독성(`html`) 또는 소식창·의료 콘텐츠(`content`) 패치 생성 | [`agents/strategy.py`](agents/strategy.py) | [`strategy_html.md`](agents/prompts/strategy_html.md)<br>[`strategy_content.md`](agents/prompts/strategy_content.md) |

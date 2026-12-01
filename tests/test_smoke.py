@@ -967,7 +967,7 @@ def test_competitor_target_selection_by_intent():
     rec = [p for p in picked if p["segment"] == "re2o / 병원 추천"]
     assert rec[0]["url"] == "https://a-clinic.example/re2o" and rec[0]["selection_reason"] == "most_recommended"
     assert rec[0]["clinic"] == "A피부과" and rec[0]["intent"] == "most_recommended"
-    assert any("B의원" in n for n in rec[0]["segment_notes"])     # 페이지가 없으면 대체 사실을 남긴다
+    assert len(rec) == 1 and rec[0]["note"].startswith("'A피부과'")   # 기본은 구간마다 1등 병원 1건만
     cit = [p for p in picked if p["segment"] == "re2o / 가격·비용"]
     assert cit[0]["url"] == "https://c-clinic.example/pricing"      # 포털·우리 도메인보다 병원 상세 페이지
     assert cit[0]["selection_reason"] == "most_cited"
@@ -985,8 +985,11 @@ def test_competitor_target_selection_by_intent():
              "top_source_urls": [{"url": f"https://c{i}.example/p1", "title": f"C{i}피부과", "count": 2},
                                  {"url": f"https://c{i}.example/p2", "title": f"C{i}피부과 2", "count": 1}]}
             for i, c in enumerate(("정보 탐색", "가격·비용", "부작용·주의사항"))]
-    got = select_competitor_targets(many, max_total=4)
+    got = select_competitor_targets(many, per_segment=2, max_total=4)
     assert [g["url"] for g in got] == ["https://c0.example/p1", "https://c1.example/p1", "https://c2.example/p1", "https://c0.example/p2"]
+    # 기본값(per_segment=1)은 구간마다 1등 페이지 하나 — 2등 페이지로 상한을 채우지 않는다
+    assert [g["url"] for g in select_competitor_targets(many, max_total=4)] == [
+        "https://c0.example/p1", "https://c1.example/p1", "https://c2.example/p1"]
 
 
 def test_full_page_structure_fetch(tmp_path):
@@ -1068,6 +1071,83 @@ def test_full_page_structure_fetch(tmp_path):
     assert len(own) == 1 and own[0]["file"] == "re2o.html" and own[0]["url"] == "https://re2omyd.com/re2o.html"
     assert len(own[0]["text"]) > 600 and own[0]["headings"][1]["text"] == "리투오란?"
     assert own_page_structures(None, {"editable_pages": ["re2o.html"]}) == []
+
+
+def test_competitor_rank_weighted_ordering(tmp_path):
+    """등장 횟수가 같아도 매번 1위인 병원이 3위로만 나온 병원보다 위 — 순위 가중 점수·평균 순위."""
+    conn = storage.connect(tmp_path / "geo.db")
+    rows = [
+        # s1·s2: A피부과 1위, M의원 2위, B의원 3위
+        _row("s1", 0, "2026-11-18T10:00:00+09:00", competitors=["A피부과", "M의원", "B의원"]),
+        _row("s2", 0, "2026-11-19T10:00:00+09:00", competitors=["A피부과", "M의원", "B의원"]),
+        # s3: B의원이 두 턴에 나와도 세션 1번으로 센다(둘 다 3위)
+        _row("s3", 0, "2026-11-20T10:00:00+09:00", competitors=["X의원", "Y의원", "B의원"]),
+        _row("s3", 1, "2026-11-20T10:00:00+09:00", competitors=["X의원", "Y의원", "B의원"]),
+    ]
+    storage.insert_rows(conn, rows)
+    _summary, patterns = storage.summarize(conn)
+    p = patterns[0]
+    ranked = {x["clinic"]: x for x in p["top_competitors_ranked"]}
+    assert ranked["A피부과"] == {"clinic": "A피부과", "count": 2, "score": 6, "avg_rank": 1.0}
+    assert ranked["M의원"] == {"clinic": "M의원", "count": 2, "score": 4, "avg_rank": 2.0}
+    assert ranked["B의원"] == {"clinic": "B의원", "count": 3, "score": 3, "avg_rank": 3.0}  # 3위 이하 1점
+    # 등장 3회인 B의원보다 등장 2회지만 매번 1위인 A피부과가 1등. 기존 계약([(이름, 횟수)])은 유지
+    assert p["top_competitors"] == [("A피부과", 2), ("M의원", 2), ("B의원", 3), ("X의원", 1), ("Y의원", 1)]
+    assert len(p["top_competitors_ranked"]) == 5 and p["top_competitors_ranked"][0]["clinic"] == "A피부과"
+
+
+def test_single_winner_per_segment_targets():
+    """구간마다 순위 가중 1등 병원의 페이지 하나만 — 2등 페이지로 채우지 않는다."""
+    from agents.diagnosis import select_competitor_targets
+
+    patterns = [
+        {"keyword": "re2o", "category": "병원 추천",
+         "top_competitors": [["B의원", 3], ["A피부과", 3]],           # 등장 횟수는 같다
+         "top_competitors_ranked": [
+             {"clinic": "A피부과", "count": 3, "score": 9, "avg_rank": 1.0},   # 매번 1위
+             {"clinic": "B의원", "count": 3, "score": 4, "avg_rank": 2.7}],
+         "top_source_urls": [
+             {"url": "https://a-clinic.example/re2o", "title": "A피부과 리투오", "count": 3},
+             {"url": "https://b-clinic.example/re2o", "title": "B의원 리투오", "count": 3}]},
+        {"keyword": "re2o", "category": "가격·비용", "top_competitors": [], "top_competitors_ranked": [],
+         "top_source_urls": [
+             {"url": "https://c-clinic.example/pricing", "title": "C피부과 가격표", "count": 3},
+             {"url": "https://d-clinic.example/pricing", "title": "D피부과 가격표", "count": 2}]},
+    ]
+    picked = select_competitor_targets(patterns, brand_domains=["re2omyd.com"])
+    assert [p["url"] for p in picked] == ["https://a-clinic.example/re2o", "https://c-clinic.example/pricing"]
+    assert picked[0]["clinic"] == "A피부과" and picked[0]["rank_score"] == 9 and picked[0]["avg_rank"] == 1.0
+    assert picked[0]["note"].startswith("'A피부과'") and "평균 1.0위" in picked[0]["note"]
+    assert all("b-clinic" not in p["url"] for p in picked)              # 2등 병원 페이지는 대상이 아니다
+    assert {p["selection_reason"] for p in picked} == {"most_recommended", "most_cited"}
+
+
+def test_long_competitor_page_is_read_to_the_end():
+    """8,000자 절단을 없앴다 — 긴 상세 페이지도 하단 문장까지, 목차 100·표 20·FAQ 30까지 남긴다."""
+    from agents.diagnosis import fetch_competitor_pages, parse_page_structure
+
+    para = "리투오는 피부 재생을 돕는 고분자 물질입니다. " * 10          # 약 230자
+    html = ("<!doctype html><html><head><title>A피부과 리투오</title></head><body><main><h1>리투오</h1>"
+            + "".join(f"<h2>목차 {i}</h2><p>{para}</p>" for i in range(60))          # 목차 60 + 본문 13,800자
+            + "".join(f"<table><caption>표 {i}</caption><tr><th>부위</th><th>가격</th></tr>"
+                      f"<tr><td>얼굴</td><td>{i}만원</td></tr></table>" for i in range(25))  # 표 25
+            + "".join(f"<dl><dt>질문 {i}?</dt><dd>답변 {i}</dd></dl>" for i in range(35))    # FAQ 35
+            + "<p>마지막 문단: 시술 후 24시간 세안을 피하고 보습을 유지하세요.</p>"
+            + "</main></body></html>")
+    page = parse_page_structure(html, "https://a-clinic.example/re2o")
+    assert page["stats"]["text_length"] > 8000                           # 8,000자에서 끊기지 않는다
+    assert len(page["text"]) == page["stats"]["text_length"]              # 기본 상한(30,000자) 안에서는 전문
+    assert "마지막 문단" in page["text"]                                  # 페이지 하단 내용도 버리지 않는다
+    assert len(page["headings"]) == 61 and page["stats"]["headings"] == 61
+    assert len(page["blocks"]["tables"]) == 20 and page["stats"]["tables"] == 25    # 표는 20개까지
+    assert page["stats"]["faq_questions"] == 30                          # FAQ는 30개까지
+    assert len(parse_page_structure(html, "", max_text=8000)["text"]) == 8000  # 상한은 여전히 조절 가능
+
+    # 다운로드 경로도 같은 기본값으로 전문을 넘긴다
+    targets = [{"keyword": "re2o", "category": "가격·비용", "top_competitors": [],
+                "top_source_urls": [{"url": "https://a-clinic.example/re2o", "title": "A피부과 리투오", "count": 2}]}]
+    pages = fetch_competitor_pages(targets, fetcher=lambda url, timeout=6: (html.encode("utf-8"), "utf-8"))
+    assert len(pages) == 1 and len(pages[0]["text"]) == pages[0]["stats"]["text_length"] > 8000
 
 
 # ---------------- 브라우저 채널 · 자동화 표시 제거 ----------------

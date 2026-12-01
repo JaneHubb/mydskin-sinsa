@@ -5,7 +5,8 @@
    가장 많이 인용된 피부과/클리닉 상세 페이지를, 추천용(병원 추천)이면 실제로 추천된 병원의 페이지를 고른다.
    우리 도메인(brand_domains)은 항상 제외하고, 포털·SNS보다 병원 상세 페이지를 먼저 쓴다.
 2) 고른 페이지를 어떻게 읽을지(`fetch_competitor_pages` → `parse_page_structure`): 루트 첫 600자가 아니라
-   실제 상세 URL의 제목·h1~h4 목차·표·FAQ·목록·JSON-LD·본문 전체(기본 8,000자)를 뽑는다.
+   실제 상세 URL의 제목·h1~h4 목차(100개)·표(20개)·FAQ(30개)·목록·JSON-LD·본문 전체(기본 30,000자)를 뽑는다.
+   구간마다 대상을 1건으로 좁혀(per_segment=1) "여러 페이지를 얕게"가 아니라 "1등 페이지 하나를 끝까지" 읽는다.
 """
 from __future__ import annotations
 
@@ -133,17 +134,19 @@ def _select_for_segment(pattern: dict, segment: dict | None,
     chosen: list[dict] = []
 
     if intent == "most_recommended":
-        clinics = [(str(c), int(n or 0)) for c, n in (pattern.get("top_competitors") or [])[:per_segment]]
+        clinics = _ranked_clinics(pattern)[:per_segment]
         used: set[str] = set()
-        for clinic, cnt in clinics:
+        for pos, (clinic, cnt, score, avg_rank) in enumerate(clinics, start=1):
             hit = _match_clinic_url(clinic, [u for u in urls if u["url"] not in used])
+            detail = f"{cnt}회 추천" + (f"·평균 {avg_rank}위" if avg_rank is not None else "") + f"·순위 점수 {score}점"
             if hit:
                 used.add(hit["url"])
                 chosen.append({**hit, "segment": seg, "selection_reason": "most_recommended",
                                "intent": intent, "intent_basis": basis, "clinic": clinic,
-                               "note": f"'{clinic}'이(가) 이 구간에서 {cnt}회 추천된 병원의 페이지"})
+                               "rank_score": score, "avg_rank": avg_rank,
+                               "note": f"'{clinic}'이(가) 이 구간에서 {detail}으로 추천 상위 {pos}번째 병원의 페이지"})
             else:
-                notes.append(f"추천 병원 '{clinic}'({cnt}회)의 페이지가 수집된 인용 URL에 없음"
+                notes.append(f"추천 병원 '{clinic}'({detail})의 페이지가 수집된 인용 URL에 없음"
                              f" → 같은 구간 상위 인용 페이지로 대체")
         if not chosen:  # 추천 병원 페이지를 하나도 못 찾으면 '추천을 만든 근거 페이지'로 대체
             for u in _citation_rank(urls)[:per_segment]:
@@ -160,14 +163,28 @@ def _select_for_segment(pattern: dict, segment: dict | None,
     return chosen, notes
 
 
+def _ranked_clinics(pattern: dict) -> list[tuple[str, int, int, float | None]]:
+    """추천형 구간의 병원 후보 [(이름, 세션 수, 순위 점수, 평균 순위)], 1등이 앞.
+
+    `top_competitors_ranked`(순위 가중)가 있으면 그 순서를, 없으면 예전 `top_competitors` 순서를 쓴다.
+    """
+    ranked = pattern.get("top_competitors_ranked") or []
+    if ranked:
+        return [(str(x.get("clinic") or ""), int(x.get("count") or 0), int(x.get("score") or 0),
+                 (round(float(x["avg_rank"]), 2) if x.get("avg_rank") is not None else None))
+                for x in ranked if x.get("clinic")]
+    return [(str(c), int(n or 0), 0, None) for c, n in (pattern.get("top_competitors") or [])]
+
+
 def select_competitor_targets(patterns: list[dict], segments: list[dict] | None = None,
                               brand_domains: list[str] | None = None,
-                              per_segment: int = 2, max_total: int = 6) -> list[dict]:
+                              per_segment: int = 1, max_total: int = 5) -> list[dict]:
     """(keyword, category) 구간마다 질문 의도에 맞는 분석 대상 페이지를 고른다.
 
-    - 추천형(most_recommended): 그 구간에서 가장 많이 추천된 병원의 페이지. 없으면 인용 페이지로 대체.
+    - 추천형(most_recommended): 그 구간에서 **1순위로 가장 많이 추천된** 병원의 페이지. 없으면 인용 페이지로 대체.
     - 인용형(most_cited): 우리 도메인·포털을 뒤로 미루고 가장 많이 인용된 병원/클리닉 상세 URL.
-    여러 구간이 있으면 한 구간에 1건씩 먼저 돌아가며 채워 max_total 을 넘지 않게 한다.
+    기본값은 구간당 1건(per_segment=1) — 2등과 나눠 여러 페이지를 얕게 보지 않고, 구간의 1등 페이지 하나를
+    끝까지 읽는다. 여러 구간이 있으면 한 구간에 1건씩 돌아가며 max_total(기본 5)을 넘지 않게 채운다.
     """
     rates = {(s.get("keyword"), s.get("category")): s for s in (segments or [])}
     per_seg: list[list[dict]] = []
@@ -374,9 +391,13 @@ def _jsonld_summary(raw_items: list[str]) -> tuple[list[str], list[str]]:
     return types[:15], questions
 
 
-def parse_page_structure(html: str, url: str = "", max_text: int = 8000,
-                         max_headings: int = 40) -> dict:
-    """한 페이지의 전체 내용·구성을 구조화한다(본문은 max_text 자까지)."""
+def parse_page_structure(html: str, url: str = "", max_text: int = 30000,
+                         max_headings: int = 100) -> dict:
+    """한 페이지의 전체 내용·구성을 구조화한다(본문은 max_text 자까지 — 기본 30,000자).
+
+    예전 8,000자 절단은 긴 상세 페이지의 하단(가격표·후기·주의사항)을 통째로 버렸다.
+    제목·h1~h4 100개·표 20개·FAQ 30개까지 남겨 진단이 페이지 구조를 온전히 보게 한다.
+    """
     p = _PageParser()
     try:
         p.feed(html or "")
@@ -386,10 +407,10 @@ def parse_page_structure(html: str, url: str = "", max_text: int = 8000,
     body = _clean(" ".join(p.text_parts))
     ld_types, ld_questions = _jsonld_summary(p.jsonld_raw)
     dl_questions = [dt for dt, _dd in p.dl_pairs if dt and ("?" in dt or dt[:1] in ("Q", "q"))]
-    faq_questions = list(dict.fromkeys(dl_questions + ld_questions))[:8]
+    faq_questions = list(dict.fromkeys(dl_questions + ld_questions))[:30]
     faq_section = bool(re.search(r"(자주\s*묻는|FAQ|Q\s*&\s*A|Q&A)", body, re.I))
     tables = [{"caption": t["caption"], "n_rows": t["n_rows"], "n_cols": t["n_cols"],
-              "sample": t["rows"][:3]} for t in p.tables[:6]]
+              "sample": t["rows"][:3]} for t in p.tables[:20]]
     blocks = {
         "tables": tables,
         "faq": {"detected": bool(faq_questions) or faq_section, "questions": faq_questions,
@@ -466,8 +487,8 @@ def http_fetch(url: str, timeout: float = 6, max_bytes: int = 900_000) -> tuple[
 
 
 def fetch_competitor_pages(competitor_patterns: list[dict], exclude_domains: list[str] | None = None,
-                           max_sites: int = 6, timeout: float = 6, fetcher=None,
-                           segments: list[dict] | None = None, max_text: int = 8000) -> list[dict]:
+                           max_sites: int = 5, timeout: float = 6, fetcher=None,
+                           segments: list[dict] | None = None, max_text: int = 30000) -> list[dict]:
     """질문 의도별로 고른 경쟁사/참고 페이지의 **실제 상세 URL 전체 내용·구조**를 가져온다(실패한 페이지만 건너뜀).
 
     fetcher: 테스트·교체용 (url, timeout=...) -> (bytes, charset|None). 기본은 http_fetch.

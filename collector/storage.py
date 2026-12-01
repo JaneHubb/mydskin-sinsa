@@ -224,19 +224,66 @@ def top_suggested_followups(conn, since: str | None = None, keyword: str | None 
     return out
 
 
+def rank_points(rank: int | None) -> int:
+    """추천 순위 1개를 점수로: 1위 3점, 2위 2점, 3위 이하 1점(max(4 - 순위, 1)).
+
+    순위를 모르면(목록 파싱 실패 등) 1점으로 센다. 순위 가중 집계는 이 함수 한 곳만 쓴다.
+    """
+    if not rank or rank < 1:
+        return 1
+    return max(4 - int(rank), 1)
+
+
+def competitor_ranking(rows: list[dict], top: int = 5) -> dict[tuple[str, str], list[dict]]:
+    """(keyword, category)별 경쟁사 순위 가중 집계.
+
+    competitors 는 답변의 추천 목록 순서(1번째가 1위)로 저장되고, 우리 브랜드 항목은 이미 빠져 있다.
+    대화 세션마다 그 병원의 **가장 좋은 순위**를 잡아 1위 3점·2위 2점·3위 이하 1점으로 더한다.
+    count 는 등장한 대화 세션 수, score 는 순위 가중 점수, avg_rank 는 세션 평균 순위다.
+    정렬: 점수 → 등장 세션 수 → 이름(같은 이름이 여러 번 나와도 세션당 1번만 센다 — 'n'과 같은 분모).
+    """
+    best: dict[tuple[str, str], dict[str, dict[str, int]]] = {}
+    for r in sorted(rows, key=lambda r: (r["ts"], r["turn_index"])):
+        seg = (r.get("keyword") or "", r.get("category") or "")
+        sess = best.setdefault(seg, {})
+        per_turn = sess.setdefault(r["run_id"], {})
+        for i, raw in enumerate(r.get("competitors") or [], start=1):
+            name = str(raw or "").strip()
+            if name and (name not in per_turn or i < per_turn[name]):
+                per_turn[name] = i
+    out: dict[tuple[str, str], list[dict]] = {}
+    for seg, by_session in best.items():
+        agg: dict[str, dict] = {}
+        for ranks in by_session.values():
+            for name, rank in ranks.items():
+                a = agg.setdefault(name, {"clinic": name, "count": 0, "score": 0, "ranks": []})
+                a["count"] += 1
+                a["score"] += rank_points(rank)
+                a["ranks"].append(rank)
+        ranked = sorted(agg.values(), key=lambda a: (-a["score"], -a["count"], a["clinic"]))[:top]
+        out[seg] = [{"clinic": a["clinic"], "count": a["count"], "score": a["score"],
+                     "avg_rank": round(sum(a["ranks"]) / len(a["ranks"]), 2)} for a in ranked]
+    return out
+
+
 def summarize(conn, since: str | None = None,
               brand_domains: list[str] | None = None) -> tuple[list[dict], list[dict]]:
     """(keyword, category)별 세션 단위 지표와 경쟁사 노출 패턴. DiagnosisAgent 입력(대시보드와 같은 기준).
     수집이 빠진 날은 그냥 표본에서 빠질 뿐이며, 표본이 0이면 빈 목록을 돌려준다.
+    top_competitors 는 기존 계약대로 [(병원, 세션 수), ...] 이지만 **순위 가중 점수 순**으로 정렬하고,
+    top_competitors_ranked 에 score(1위 3점·2위 2점·3위 이하 1점 합)와 avg_rank(세션 평균 순위)를 함께 준다.
     top_source_urls(raw_path 원문 기준 실제 인용 URL)는 세션 수 순이며, brand_domains 를 주면 own=True 로 표시한다."""
     rows = _rows(conn, since)
     urls = cited_urls_by_segment(rows, brand_domains=brand_domains)
+    ranked = competitor_ranking(rows)
     summary, patterns = [], []
     for (kw, cat), ss in _group(sessions(rows), lambda s: (s["keyword"], s["category"])).items():
         summary.append({"keyword": kw, "category": cat, **_rates(ss)})
+        top = ranked.get((kw, cat), [])
         patterns.append({
             "keyword": kw, "category": cat,
-            "top_competitors": Counter(c for s in ss for c in s["competitors"]).most_common(5),
+            "top_competitors": [(c["clinic"], c["count"]) for c in top],
+            "top_competitors_ranked": top,
             "top_source_domains": Counter(d for s in ss for d in s["source_domains"]).most_common(5),
             "top_source_urls": urls.get((kw, cat), [])[:5],
         })
@@ -303,9 +350,23 @@ def dashboard_data_from_rows(rows: list[dict]) -> dict:
     ranks = [s["rank"] for s in ss if s.get("rank")]
     overall = _rates(ss)
     overall["avg_rank"] = round(sum(ranks) / len(ranks), 1) if ranks else None
+    # 대화 세션마다 그 병원의 가장 좋은 추천 순위(목록 순서, 없으면 'N순위' 표기)
+    best_rank: dict[str, dict[str, int]] = {}
+    for r in sorted(rows, key=lambda r: (r["ts"], r["turn_index"])):
+        per = best_rank.setdefault(r["run_id"], {})
+        for i, c in enumerate(r.get("competitors") or [], start=1):
+            parsed = _clean_clinic_name(c)
+            if not parsed:
+                continue
+            cname, crank = parsed
+            rk = crank if crank is not None else i
+            if cname not in per or rk < per[cname]:
+                per[cname] = rk
     comp_counts: Counter = Counter()
-    comp_ranks: dict[str, list[int]] = {}
+    comp_ranks: dict[str, list[int]] = {}     # 이름에 붙은 'N순위' 표기에서 읽은 순위(라벨용)
+    comp_scores: dict[str, int] = {}          # 세션별 최고 순위(추천 목록 순서)를 가중한 점수 — 정렬용
     for s in ss:
+        per = best_rank.get(s["run_id"], {})
         for c in s["competitors"]:
             parsed = _clean_clinic_name(c)
             if parsed:
@@ -313,12 +374,15 @@ def dashboard_data_from_rows(rows: list[dict]) -> dict:
                 comp_counts[cname] += 1
                 if crank is not None:
                     comp_ranks.setdefault(cname, []).append(crank)
+                rk = crank if crank is not None else per.get(cname)
+                if rk is not None:
+                    comp_scores[cname] = comp_scores.get(cname, 0) + rank_points(rk)
     competitors = []
-    for cname, cnt in comp_counts.most_common(10):
+    for cname in sorted(comp_counts, key=lambda c: (-comp_scores.get(c, 0), -comp_counts[c], c))[:10]:
         rs = comp_ranks.get(cname, [])
         avg_r = round(sum(rs) / len(rs), 1) if rs else None
         label = f"{cname} (평균 {avg_r}위)" if avg_r is not None else cname
-        competitors.append([label, cnt])
+        competitors.append([label, comp_counts[cname]])
     return {
         "unit": "session",
         "overall": overall,

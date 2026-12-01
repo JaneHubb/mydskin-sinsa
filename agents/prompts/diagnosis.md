@@ -5,11 +5,12 @@
 ## 입력
 - `summary`: (keyword, category)별 표본 수 `n`, `citation_rate`(출처 인용률), `recommendation_rate`(추천률), `mention_rate`(언급률).
 - `queries_by_segment`: (keyword, category)별 실제로 AI에게 던진 질문(쿼리) 원문 목록.
-- `competitor_patterns`: 같은 구간의 `top_competitors`(추천된 병원), `top_source_domains`, `top_source_urls`(실제 인용된 URL·인용 세션 수·그 URL을 인용한 질문).
+- `competitor_patterns`: 같은 구간의 `top_competitors`(추천된 병원, 세션 수)와 `top_competitors_ranked`(같은 병원을 **순위 가중 점수 순**으로: `clinic`, `count`(등장 대화 세션 수), `score`(1위 3점·2위 2점·3위 이하 1점 합), `avg_rank`(세션 평균 추천 순위)), `top_source_domains`, `top_source_urls`(실제 인용된 URL·인용 세션 수·그 URL을 인용한 질문).
+  - 경쟁사 비교는 `count`만 보지 말고 `top_competitors_ranked`의 `score`·`avg_rank`를 함께 본다. `count`는 같아도 `avg_rank`가 낮은(더 자주 1위인) 병원이 그 구간의 실제 1등이다. 우리 브랜드와 1등 병원의 `avg_rank` 차이를 근거로 쓴다. 단, 모든 수치는 입력값을 그대로 옮기고 새로 계산하지 않는다.
 - `competitor_pages`: (선택) 위 URL 중 질문 의도에 맞게 고른 **실제 상세 페이지 전문 구조**. 각 항목:
-  - `segment`(키워드 / 카테고리), `selection_reason`, `clinic`, `note`, `segment_notes`
+  - `segment`(키워드 / 카테고리), `selection_reason`, `clinic`, `note`, `segment_notes`, `rank_score`, `avg_rank`(추천형에서 그 병원이 1등으로 뽑힌 근거)
   - `selection_reason` 의미: `most_cited` = 인용형 질문(정보·비교·가격·부작용)에서 가장 많이 인용된 페이지, `most_recommended` = 추천형 질문(병원 추천)에서 실제로 추천된 병원의 페이지, `most_cited_fallback_for_recommendation` = 추천 병원 페이지를 못 찾아 그 추천의 근거로 인용된 페이지로 대체.
-  - `title`, `description`, `headings`(h1~h4 목차), `blocks`(tables·faq·lists·jsonld_types·images), `stats`, `text`(본문 전체, 8,000자 내외).
+  - `title`, `description`, `headings`(h1~h4 목차, 최대 100개), `blocks`(tables·faq·lists·jsonld_types·images), `stats`, `text`(본문 전체, 최대 30,000자). 구간마다 **1등 페이지 하나를 끝까지** 읽은 결과이므로, 본문 후반부(가격표·후기·주의사항·FAQ)까지 근거로 쓴다. 잘려서 판단할 수 없는 부분은 추측하지 말고 그렇다고 밝힌다.
 - `own_pages`: (선택) 우리 페이지의 같은 형식 구조(`file`, `title`, `headings`, `blocks`, `stats`, `text`). 경쟁 페이지와 **같은 항목으로 나란히 비교**하라.
 
 ## 작업
