@@ -239,7 +239,7 @@ def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
         if f["check"] == "site_fact_mismatch":
             groups.setdefault(f["detail"].split(" ", 1)[0].rstrip(":"), []).append(f)
     return [Weakness(keyword=brand, category=f"사실 정합성({key})", citation_rate=0.0, recommendation_rate=0.0,
-                     mention_rate=0.0, cause_type="content_gap",
+                     cause_type="content_gap",
                      competitor_gap_summary="노출 지표 표본 없음(n=0, 수치 무의미). 온보딩 감사 결과: "
                      + " / ".join(f"{x['file']}: {x['detail']}" for x in items)[:900])
             for key, items in groups.items()]
@@ -365,7 +365,7 @@ def _rate_of(summary: list[dict] | None, key: tuple[str, str]) -> dict | None:
         if (s.get("keyword"), s.get("category")) == key:
             return {"citation_rate": float(s.get("citation_rate") or 0),
                     "recommendation_rate": float(s.get("recommendation_rate") or 0),
-                    "mention_rate": float(s.get("mention_rate") or 0), "n": int(s.get("n") or 0)}
+                    "n": int(s.get("n") or 0)}
     return None
 
 

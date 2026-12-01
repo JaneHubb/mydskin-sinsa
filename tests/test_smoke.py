@@ -216,9 +216,9 @@ def test_end_to_end(env):
             {"main": "신사동 리쥬란 잘하는 피부과 추천해줘", "followups": ["진료시간은?", "리주비놀은 어때?", "세 번째(잘려야 함)"]}]}],
             "checked_sources": [], "changes": [], "observed_topics": []},
         "diagnosis": {"weaknesses": [
-            {"keyword": "리주비놀", "category": "비교·추천", "citation_rate": 0.99, "recommendation_rate": 0.99, "mention_rate": 0.99,
+            {"keyword": "리주비놀", "category": "비교·추천", "citation_rate": 0.99, "recommendation_rate": 0.99,
              "cause_type": "content_gap", "competitor_gap_summary": "경쟁사는 진료시간을 텍스트로 제공"},
-            {"keyword": "없는키워드", "category": "x", "citation_rate": 0, "recommendation_rate": 0, "mention_rate": 0,
+            {"keyword": "없는키워드", "category": "x", "citation_rate": 0, "recommendation_rate": 0,
              "cause_type": "geo_index", "competitor_gap_summary": "표본 없음"}]},
         "orchestrator_planning": {"priority_targets": [
             {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F002", "F003"]},
@@ -298,7 +298,7 @@ def test_end_to_end(env):
     assert result["status"] == "published" and result["decision"] == "PASS" and result["rejections"] == 2
     w = result["diagnosis"]["weaknesses"]
     # 수치는 수집 데이터로 덮어씀. 세션 단위: 3턴 대화 중 1턴이라도 인용 → 세션 인용률 1.0
-    assert len(w) == 1 and w[0]["citation_rate"] == 1.0 and w[0]["mention_rate"] == 1.0
+    assert len(w) == 1 and w[0]["citation_rate"] == 1.0 and "mention_rate" not in w[0]
     assert result["plan"]["priority_targets"] == [
         {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F003"],
          "strategy_type": "html"}]
@@ -410,7 +410,7 @@ def test_claude_code_llm(monkeypatch):
     assert isinstance(llm, ClaudeCodeLLM)  # 기본 백엔드는 claude_cli
 
     orch = OrchestratorAgent(llm)
-    diag = {"weaknesses": [{"keyword": "k", "category": "c", "citation_rate": 0, "recommendation_rate": 0, "mention_rate": 0,
+    diag = {"weaknesses": [{"keyword": "k", "category": "c", "citation_rate": 0, "recommendation_rate": 0,
                             "cause_type": "content_gap", "competitor_gap_summary": "s"}]}
     from agents.schemas import Diagnosis, PatchSet
     plan = orch.plan(Diagnosis.model_validate(diag), PROFILE, FACTS)
@@ -1926,11 +1926,11 @@ WEEKLY_PATTERNS = [
      "top_source_urls": [{"url": INFO_URL, "title": "C피부과 리투오 정보", "count": 2}]},
 ]
 WEEKLY_WEAKNESSES = [
-    {"keyword": "re2o", "category": "가격·비용", "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.125,
+    {"keyword": "re2o", "category": "가격·비용", "citation_rate": 0.0, "recommendation_rate": 0.0,
      "cause_type": "geo_index", "competitor_gap_summary": "경쟁 페이지는 가격 안내 표·FAQ를 제공"},
-    {"keyword": "re2o", "category": "부작용·주의사항", "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.0,
+    {"keyword": "re2o", "category": "부작용·주의사항", "citation_rate": 0.0, "recommendation_rate": 0.0,
      "cause_type": "geo_index", "competitor_gap_summary": "주의사항 섹션 없음"},
-    {"keyword": "re2o", "category": "정보 탐색", "citation_rate": 0.5, "recommendation_rate": 0.5, "mention_rate": 1.0,
+    {"keyword": "re2o", "category": "정보 탐색", "citation_rate": 0.5, "recommendation_rate": 0.5,
      "cause_type": "content_gap", "competitor_gap_summary": "설명 문단이 짧음"},
 ]
 
@@ -2134,7 +2134,7 @@ def test_previous_cycle_feedback_is_passed_and_cools_the_same_category(tmp_path)
     traces.mkdir()
     prev = {"status": "published", "target": {"keyword": "re2o", "category": "가격·비용"},
             "diagnosis": {"weaknesses": [{"keyword": "re2o", "category": "가격·비용", "citation_rate": 0.0,
-                                          "recommendation_rate": 0.0, "mention_rate": 0.0, "cause_type": "geo_index",
+                                          "recommendation_rate": 0.0, "cause_type": "geo_index",
                                           "competitor_gap_summary": ""}]},
             "plan": {"priority_targets": [{"file": "index.html", "goal": "g", "allowed_fact_ids": [],
                                            "strategy_type": "html"}]},
@@ -2174,7 +2174,7 @@ def test_target_segment_selection_rules():
 
     def w(cat, cit, rec, cause="geo_index"):
         return {"keyword": "re2o", "category": cat, "citation_rate": cit, "recommendation_rate": rec,
-                "mention_rate": 0.0, "cause_type": cause, "competitor_gap_summary": ""}
+                "cause_type": cause, "competitor_gap_summary": ""}
 
     summary = [{"keyword": "re2o", "category": c, "n": n, "citation_rate": cit, "recommendation_rate": rec,
                 "mention_rate": 0.0}

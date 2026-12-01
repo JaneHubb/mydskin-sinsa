@@ -256,8 +256,7 @@ def select_target_segment(weaknesses: list, summary: list[dict] | None = None, p
             bits.append(f"이 구간 1등 경쟁 병원 {top.get('clinic')}"
                         f"({top.get('count')}세션·순위 점수 {top.get('score')}·평균 {top.get('avg_rank')}위)")
     rationale = " / ".join(bits)
-    return {"keyword": kw, "category": cat, "citation_rate": cit, "recommendation_rate": rec,
-            "mention_rate": float(w.get("mention_rate") or 0), "n": n,
+    return {"keyword": kw, "category": cat, "citation_rate": cit, "recommendation_rate": rec, "n": n,
             "cause_type": w.get("cause_type") or "", "competitor_gap_summary": w.get("competitor_gap_summary") or "",
             "intent": intent, "intent_basis": intent_basis, "rationale": rationale,
             "goal": f"{kw} / {cat} 구간(인용률 {_pct(cit)}·추천률 {_pct(rec)})을 이번 주 1순위로 공략"}
@@ -673,7 +672,6 @@ class DiagnosisAgent(BaseAgent):
         self,
         summary: list[dict],
         competitor_patterns: list[dict],
-        competitor_pages: list[dict] | None = None,
         queries_by_segment: dict[str, list[str]] | None = None,
         own_pages: list[dict] | None = None,
         previous_cycle: dict | None = None,
@@ -681,8 +679,6 @@ class DiagnosisAgent(BaseAgent):
         payload: dict = {"summary": summary, "competitor_patterns": competitor_patterns}
         if queries_by_segment:
             payload["queries_by_segment"] = queries_by_segment
-        if competitor_pages:  # snippet 은 text 앞부분이라 진단 입력에서는 뺀다(같은 내용 중복)
-            payload["competitor_pages"] = [{k: v for k, v in p.items() if k != "snippet"} for p in competitor_pages]
         if own_pages:
             payload["own_pages"] = own_pages
         if previous_cycle:  # 지난주 수정의 전/후 효과 — 같은 각도가 안 통했는지 보고 cause_type을 가른다
@@ -694,7 +690,7 @@ class DiagnosisAgent(BaseAgent):
         for w in d.weaknesses:
             s = truth.get((w.keyword, w.category))
             if s:
-                kept.append(w.model_copy(update={k: float(s[k]) for k in ("citation_rate", "recommendation_rate", "mention_rate")}))
+                kept.append(w.model_copy(update={k: float(s[k]) for k in ("citation_rate", "recommendation_rate")}))
         return Diagnosis(weaknesses=kept)
 
     def select_target(self, diagnosis: Diagnosis, summary: list[dict] | None = None,

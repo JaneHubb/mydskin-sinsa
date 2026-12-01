@@ -85,7 +85,6 @@ class Weakness(_Strict):
     category: str
     citation_rate: float
     recommendation_rate: float
-    mention_rate: float
     cause_type: Literal["geo_index", "content_gap"]
     competitor_gap_summary: str
 
