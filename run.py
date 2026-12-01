@@ -230,9 +230,12 @@ def main() -> None:
         def window():
             return _with_db(lambda c: storage.window_info(c, since, now.isoformat()))
 
+        def questions():
+            return _with_db(lambda c: storage.question_stats(c, since))  # 질문별 성적(공략 질문 정조준)
+
         pipe = GeoPipeline(llm=get_llm(), config_dir=cfg, repo=repo, publisher=_publisher(profile, repo, a.dry_run, site_id),
-                           summary_provider=summary, window_provider=window, trace_dir=data / "traces",
-                           strict_omission_check=a.strict_omission_check)
+                           summary_provider=summary, window_provider=window, question_provider=questions,
+                           trace_dir=data / "traces", strict_omission_check=a.strict_omission_check)
         audit = json.loads((cfg / "audit.json").read_text(encoding="utf-8"))["findings"] if (cfg / "audit.json").exists() else None
         r = pipe.weekly_cycle(audit)
         print(f"=== {site_id} ===")

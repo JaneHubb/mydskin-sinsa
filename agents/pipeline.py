@@ -54,12 +54,14 @@ def _scope_violations(plan: Plan, patches: PatchSet) -> list[Violation]:
 
 def run_revision_loop(*, plan: Plan, files: dict[str, str], brand_facts: dict, edit_rules: dict, site_profile: dict,
                       strategy: StrategyAgent, orchestrator: OrchestratorAgent, max_rejections: int = 2,
-                      strict_omission_check: bool = False, competitor_pages: list[dict] | None = None) -> RevisionResult:
+                      strict_omission_check: bool = False, competitor_pages: list[dict] | None = None,
+                      target: dict | None = None) -> RevisionResult:
     violations: list[Violation] | None = None
     attempts: list[dict] = []
     patches: PatchSet | None = None
     for attempt in range(max_rejections + 1):
-        patches = strategy.run(plan, files, brand_facts, edit_rules, violations, competitor_pages=competitor_pages)
+        patches = strategy.run(plan, files, brand_facts, edit_rules, violations, competitor_pages=competitor_pages,
+                               target=target)
         scope = _scope_violations(plan, patches)
         if scope:
             decision, patched = GateDecision(decision="FAIL", violations=scope), {}
@@ -172,8 +174,13 @@ def weekly_report_md(result: dict, brand: str, stamp: str = "") -> list[str]:
         intent_md = {"most_recommended": "추천형", "most_cited": "인용형"}.get(target.get("intent"),
                                                                        target.get("intent") or "-")
         lines += [f"- **공략 구간**: `{target.get('keyword')} / {target.get('category')}` "
-                  f"(질문 유형 {intent_md} · 근거 {target.get('intent_basis') or '-'})",
-                  f"- **이유**: {target.get('rationale') or '-'}",
+                  f"(질문 유형 {intent_md} · 근거 {target.get('intent_basis') or '-'})"]
+        if target.get("target_question"):  # 그 카테고리 안에서 가장 약한 질문 1개
+            qs = target.get("target_question_stats") or {}
+            lines.append(f"- **공략 질문**: {target['target_question']} "
+                         f"(인용 {_pct(qs.get('citation_rate'))}, 추천 {_pct(qs.get('recommendation_rate'))}, "
+                         f"n={qs.get('n', 0)})")
+        lines += [f"- **이유**: {target.get('rationale') or '-'}",
                   f"- **진단 원인**: {CAUSE_MD.get(target.get('cause_type'), target.get('cause_type') or '-')}"]
         if target.get("competitor_gap_summary"):
             lines.append(f"- **경쟁 격차 진단**: {target['competitor_gap_summary']}")
@@ -442,11 +449,13 @@ class GeoPipeline:
     def __init__(self, *, llm, config_dir: str | Path, repo, publisher,
                  summary_provider: Callable[[], tuple[list[dict], list[dict]]] | None = None,
                  window_provider: Callable[[], dict] | None = None,
+                 question_provider: Callable[[], list[dict]] | None = None,
                  trace_dir: str | Path | None = None, strict_omission_check: bool = False, max_rejections: int = 2,
                  reports_dir: str | Path | None = None, page_fetcher=None):
         self.config_dir = Path(config_dir)
         self.repo, self.publisher, self.summary_provider = repo, publisher, summary_provider
         self.window_provider = window_provider  # 분석 구간 표본 현황(수집 공백 포함) 기록용
+        self.question_provider = question_provider  # 질문별 성적(선택) — 공략 카테고리 안 가장 약한 질문 정조준
         self.page_fetcher = page_fetcher  # 경쟁 페이지 fetcher(테스트·교체용, 기본 http_fetch)
         self.trace_dir = Path(trace_dir) if trace_dir else None
         self.reports_dir = Path(reports_dir) if reports_dir else None  # 기본: 프로젝트 루트의 reports/
@@ -591,6 +600,7 @@ class GeoPipeline:
         profile, facts, rules = self._cfg("site_profile.json"), self._cfg("brand_facts.json"), self._cfg("edit_rules.json")
         summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
         window = self.window_provider() if self.window_provider else None
+        question_stats = self.question_provider() if self.question_provider else []  # 질문별 성적(선택)
         previous = previous_cycle_result(self.trace_dir, summary)  # 지난주 수정의 효과(닫힌 피드백 루프)
         print("[1/5] 성적표 진단 중...", flush=True)
         if previous:
@@ -606,7 +616,7 @@ class GeoPipeline:
         # 진단은 성적표(요약·경쟁 패턴)만 보고 먼저 끝낸다 — 경쟁 페이지는 공략 구간을 정한 뒤 그 구간 것만 읽는다.
         weaknesses = self.diagnosis_agent.run(
             summary, competitors, queries_by_segment=queries_by_seg or None,
-            own_pages=own_pages or None, previous_cycle=previous,
+            own_pages=own_pages or None, previous_cycle=previous, question_stats=question_stats or None,
         ).weaknesses if summary else []
         weaknesses += fact_weaknesses(audit_findings or [], profile["brand"])  # 사실 불일치는 항상 최우선 입력
         diagnosis = Diagnosis(weaknesses=weaknesses)
@@ -617,10 +627,13 @@ class GeoPipeline:
 
         print(f"[2/5] 이번 주 공략 카테고리 선정 중... (약점 {len(diagnosis.weaknesses)}건)", flush=True)
         target = self.diagnosis_agent.select_target(diagnosis, summary=summary, patterns=competitors,
-                                                    previous_cycles=previous_cycle_targets(self.trace_dir))
+                                                    previous_cycles=previous_cycle_targets(self.trace_dir),
+                                                    question_stats=question_stats or None)
         if not target:  # 진단 항목이 비었으면(방어적) 공략 구간을 정할 수 없다
             return {"status": "no_weakness", "diagnosis": diagnosis.model_dump()}
         print(f"    이번 주 공략: {target['keyword']} / {target['category']} — {target['rationale']}", flush=True)
+        if target.get("target_question"):
+            print(f"    공략 질문: {target['target_question']}", flush=True)
         comp_pages, comp_note = self._target_competitor_pages(competitors, summary, own_domains, target)
         if comp_pages:
             p = comp_pages[0]
@@ -658,7 +671,7 @@ class GeoPipeline:
         rev = run_revision_loop(plan=plan, files=files, brand_facts=effective_facts, edit_rules=rules, site_profile=profile,
                                 strategy=self.strategy, orchestrator=self.orchestrator,
                                 max_rejections=self.max_rejections, strict_omission_check=self.strict_omission_check,
-                                competitor_pages=briefs)
+                                competitor_pages=briefs, target=target)
         print(f"    검수 완료: {rev.decision} (반려 {rev.rejections}회)", flush=True)
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
                   "diagnosis": diagnosis.model_dump(), "target": target, "previous_cycle": previous,

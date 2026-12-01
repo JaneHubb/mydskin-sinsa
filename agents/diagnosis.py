@@ -186,8 +186,25 @@ def _pct(v: float | None) -> str:
     return f"{float(v or 0) * 100:.1f}%"
 
 
+QUESTION_FIELDS = ("question", "n", "citation_rate", "recommendation_rate")
+
+
+def _weakest_question(question_stats: list[dict] | None, keyword: str, category: str) -> dict | None:
+    """그 (keyword, category) 안에서 가장 약한 질문 1개: 낮은 인용률 → 낮은 추천률 → 표본 큰 순.
+
+    `question_stats`(질문별 성적)가 없거나 그 구간 질문이 없으면 None — 기존 호출·테스트는 그대로 동작한다.
+    """
+    cands = [q for q in question_stats or []
+             if (q.get("keyword"), q.get("category")) == (keyword, category) and str(q.get("question") or "").strip()]
+    if not cands:
+        return None
+    best = min(cands, key=lambda q: (float(q.get("citation_rate") or 0), float(q.get("recommendation_rate") or 0),
+                                     -int(q.get("n") or 0), str(q.get("question"))))
+    return {k: best.get(k) for k in QUESTION_FIELDS}
+
+
 def select_target_segment(weaknesses: list, summary: list[dict] | None = None, patterns: list[dict] | None = None,
-                        previous_cycles: list[dict] | None = None) -> dict | None:
+                        previous_cycles: list[dict] | None = None, question_stats: list[dict] | None = None) -> dict | None:
     """이번 주에 공략할 **구간 1개**(keyword / category)를 고른다 — LLM 없이 표본·지표·지난 사이클 기록만 쓰는
     재현 가능한 규칙이다(추측 없이 근거가 남는다).
 
@@ -197,6 +214,7 @@ def select_target_segment(weaknesses: list, summary: list[dict] | None = None, p
     3. 동률이면 ① 최근 사이클에서 공략한 적 없는 구간 ② 표본 세션 수가 큰(질문이 많은) 구간 ③ 원래 순서.
 
     반환: keyword·category·비율·n·cause_type·intent·rationale(고른 이유)·goal(플래너에게 줄 공략 목표).
+    `question_stats`가 있으면 그 카테고리 안 가장 약한 질문 1개를 `target_question`·`target_question_stats`로 붙인다.
     """
     items = [w.model_dump() if hasattr(w, "model_dump") else dict(w) for w in weaknesses or []]
     if not items:
@@ -256,10 +274,19 @@ def select_target_segment(weaknesses: list, summary: list[dict] | None = None, p
             bits.append(f"이 구간 1등 경쟁 병원 {top.get('clinic')}"
                         f"({top.get('count')}세션·순위 점수 {top.get('score')}·평균 {top.get('avg_rank')}위)")
     rationale = " / ".join(bits)
-    return {"keyword": kw, "category": cat, "citation_rate": cit, "recommendation_rate": rec, "n": n,
-            "cause_type": w.get("cause_type") or "", "competitor_gap_summary": w.get("competitor_gap_summary") or "",
-            "intent": intent, "intent_basis": intent_basis, "rationale": rationale,
-            "goal": f"{kw} / {cat} 구간(인용률 {_pct(cit)}·추천률 {_pct(rec)})을 이번 주 1순위로 공략"}
+    out = {"keyword": kw, "category": cat, "citation_rate": cit, "recommendation_rate": rec, "n": n,
+           "cause_type": w.get("cause_type") or "", "competitor_gap_summary": w.get("competitor_gap_summary") or "",
+           "intent": intent, "intent_basis": intent_basis, "rationale": rationale,
+           "goal": f"{kw} / {cat} 구간(인용률 {_pct(cit)}·추천률 {_pct(rec)})을 이번 주 1순위로 공략"}
+    q = _weakest_question(question_stats, kw, cat)  # 카테고리 안 '가장 약한 질문' 하나를 정조준
+    if q:
+        qstats = {k: q[k] for k in ("n", "citation_rate", "recommendation_rate")}
+        out.update(target_question=q["question"], target_question_stats=qstats,
+                   rationale=f"{rationale} / 이 구간에서 가장 약한 질문: \"{q['question']}\" "
+                             f"(인용 {_pct(q['citation_rate'])}·추천 {_pct(q['recommendation_rate'])}·n={q['n']})",
+                   goal=f"{kw} / {cat} 구간(인용률 {_pct(cit)}·추천률 {_pct(rec)})의 질문 "
+                        f"\"{q['question']}\"에 바로 답하도록 이번 주 1순위로 공략")
+    return out
 
 
 def segment_targets(pattern: dict, segments: list[dict] | None = None, brand_domains: list[str] | None = None,
@@ -675,6 +702,7 @@ class DiagnosisAgent(BaseAgent):
         queries_by_segment: dict[str, list[str]] | None = None,
         own_pages: list[dict] | None = None,
         previous_cycle: dict | None = None,
+        question_stats: list[dict] | None = None,
     ) -> Diagnosis:
         payload: dict = {"summary": summary, "competitor_patterns": competitor_patterns}
         if queries_by_segment:
@@ -683,6 +711,8 @@ class DiagnosisAgent(BaseAgent):
             payload["own_pages"] = own_pages
         if previous_cycle:  # 지난주 수정의 전/후 효과 — 같은 각도가 안 통했는지 보고 cause_type을 가른다
             payload["previous_cycle"] = previous_cycle
+        if question_stats:  # 구간 안 질문별 성적 — 어느 질문이 가장 약한지 진단이 직접 보게 한다
+            payload["question_stats"] = question_stats
         d: Diagnosis = self._call(payload)
         # 수치는 LLM 출력이 아니라 수집 데이터로 덮어쓴다(환각 방지). 표본 없는 구간은 버린다.
         truth = {(s["keyword"], s["category"]): s for s in summary}
@@ -694,10 +724,12 @@ class DiagnosisAgent(BaseAgent):
         return Diagnosis(weaknesses=kept)
 
     def select_target(self, diagnosis: Diagnosis, summary: list[dict] | None = None,
-                      patterns: list[dict] | None = None, previous_cycles: list[dict] | None = None) -> dict | None:
+                      patterns: list[dict] | None = None, previous_cycles: list[dict] | None = None,
+                      question_stats: list[dict] | None = None) -> dict | None:
         """진단 결과에서 이번 주 공략 구간 **1개**를 정한다(LLM 미사용, `select_target_segment` 규칙).
 
         경쟁 페이지를 읽기 **전에** 부른다 — 그래야 이번 주 구간의 1등 페이지만 읽는다.
+        `question_stats`가 있으면 그 카테고리 안 가장 약한 질문 1개가 `target_question`으로 붙는다.
         """
         return select_target_segment(diagnosis.weaknesses, summary=summary, patterns=patterns,
-                                     previous_cycles=previous_cycles)
+                                     previous_cycles=previous_cycles, question_stats=question_stats)

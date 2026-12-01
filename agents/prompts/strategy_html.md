@@ -4,6 +4,7 @@
 
 ## 입력
 - `plan`: `priority_targets`(file, goal, allowed_fact_ids).
+- `target`: (선택) 이번 주 공략 구간 — `keyword`, `category`, `intent`, `target_question`(그 카테고리에서 가장 약한 질문), `target_question_stats`(그 질문의 인용률·추천률·n). 있으면 패치가 그 질문에 바로 답하도록 만든다(질문형 소제목 + 질문을 반복하는 첫 답변 문장).
 - `files`: 대상 파일의 현재 내용.
 - `brand_facts`: 검증 팩트. `edit_rules`: 금지 규칙, `site_policies`(사용자 수정 제한), GEO 체크리스트.
 - `violations`: (반려 시) 직전 패치의 위반 목록. 있으면 지적된 문제를 모두 고친 패치를 다시 낸다.
@@ -12,6 +13,7 @@
 
 ## 규칙
 - `plan`에 있는 파일만 수정한다. 파일당 패치 1개.
+- `target.target_question`이 있으면 그 질문 문장을 페이지 어딘가(질문형 `h2`/`h3` 또는 FAQ)에 그대로 두고 바로 뒤에 답을 둔다 — 질문을 바꿔 쓰거나 여러 질문으로 널리지 않는다.
 - **최소 수정 원칙(30% 미만)**: 한 파일의 변경 비율은 반드시 전체의 30% 미만(보통 5~25줄 추가/수정)으로 유지한다. 기존 본문은 그대로 두고 필요한 블록만 좁게 삽입한다.
 - `diff`에는 일반 unified hunk 또는 `@@ inline @@` 부분 치환 hunk를 쓴다(긴 압축 HTML·JSON-LD는 반드시 `@@ inline @@`).
 - 우선 기법(**GEO 기법 기반 수정**): 질문형 헤딩(`h2`/`h3`) + 직접 답변 문단, 이미지 속 텍스트를 HTML 텍스트/alt로 전환, 시맨틱 태그(`main`/`section`/`h1~h3`/`address`/`time`), JSON-LD(`MedicalClinic`, `FAQPage`, `MedicalProcedure`), `llms.txt`·`sitemap.xml`·내부 링크 구조 보강.

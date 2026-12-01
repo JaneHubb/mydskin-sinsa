@@ -10,22 +10,13 @@
    - `top_source_urls`: 실제 인용된 URL — `url`, `domain`, `title`, 인용 세션 수 `count`. 그 구간 답변을 만들고 있는 페이지가 어디인지다.
 4) `own_pages`: (선택) 우리 페이지 현재 구조 — `file`, `title`, `headings`, `blocks`(tables·faq·lists·jsonld_types·images), `stats`, `text`.
 5) `previous_cycle`: (선택) 직전 배포 사이클의 공략 구간(`keyword`/`category`), `strategy_type`, 수정 파일, 그리고 그 구간의 그때↔지금 `citation_rate`·`recommendation_rate`(`before`/`current`/`delta`/`effect`). `effect`: `up`(상승) · `flat`(변화 없음) · `down`(하락) · `no_sample`(이번 주 표본 없음).
-
-> 이 호출에는 경쟁 페이지 원문이 없다. 경쟁 페이지는 이 진단이 이번 주 공략 구간을 정한 **뒤에** 그 구간 1건만 플래너·전략가가 읽는다. 근거는 위 1~5만 쓴다.
+6) `question_stats`: (선택) 구간 안 **질문별** 성적 — `keyword`, `category`, `question`, `n`, `citation_rate`, `recommendation_rate`. 그 카테고리에서 어느 질문이 가장 약한지 가리킨다.
 
 ## 작업
-- 지표가 낮은 (keyword, category)만 약점으로 뽑는다. 표본이 없는 구간은 만들지 않는다.
-- 비율 수치는 입력값을 그대로 옮긴다. 절대 새로 계산하거나 반올림하지 않는다.
-- `cause_type` 판정 기준:
-  - `geo_index`: `citation_rate == 0`처럼 우리 사이트가 출처로 인용조차 되지 않는 경우 → 검색엔진·AI 크롤링/색인, HTML 가독성·구조화 등 **GEO 기법 기반 수정**이 필요하다.
-  - `content_gap`: `citation_rate > 0`으로 인용은 되지만 `recommendation_rate`가 낮은 경우 → **콘텐츠·구성**(섹션·표·FAQ·근거 문장·신뢰 신호)을 고친다.
-- **질문 의도부터 가른다(핵심).** `queries_by_segment`의 질문이 답변에서 "출처로 인용"되는 것이 목적인지, "병원을 추천"받는 것이 목적인지 판단하고, 그에 맞는 지표를 본다.
-  - **인용형 질문**(정보 탐색·비교·선택·가격·비용·부작용·주의사항): `citation_rate`·`recommendation_rate`와 `top_source_urls`(어느 페이지가 몇 세션에서 인용됐는지)를 근거로, 우리가 그 답의 출처가 되지 못하는 이유를 `own_pages` 구조에서 찾는다 — 질문에 바로 답하는 문장이 첫 화면에 있는가, `headings`가 질문 단위(원리/효과/차이/가격/주의사항)로 쪼개져 있는가, `blocks.tables`(가격표·비교표), `blocks.faq`(질문-답변), 의학 설명의 깊이, `blocks.jsonld_types`(FAQPage·MedicalClinic 등) 구조화, 본문 길이.
-  - **추천형 질문**(병원 추천 등): `top_competitors_ranked`의 `count`만 보지 말고 `score`·`avg_rank`를 함께 본다. `count`는 같아도 `avg_rank`가 낮은(더 자주 1위인) 병원이 그 구간의 실제 1등이다. 우리 브랜드가 그 목록에 없거나 하위인 사실과 `own_pages`의 내용(시술 상세·차별점·장비·정품 인증, 원장 약력·자격·학회, 지역·진료시간, 상담·예약 동선)을 대조해 무엇이 빠졌는지 지목한다.
-  - 모든 수치는 입력값을 그대로 옮기고 새로 계산하지 않는다.
-- `own_pages`와 `competitor_patterns`·`queries_by_segment`를 대조해 우리에게 빠진 것을 1~3개 고른다: 질문 단위 소제목, 표(가격·비교), FAQ, 판단에 필요한 사실 문장, 구조화 데이터, 본문 깊이. `own_pages`가 없으면 `summary`·`competitor_patterns`·`queries_by_segment`만으로 판단한다.
-- `previous_cycle`이 있으면: `effect`가 `flat`/`down`인 구간은 지난주와 같은 `cause_type`을 그대로 반복하지 말고(같은 처방이 안 들었다), 다른 원인으로 판단되는 근거가 있으면 그렇게 쓰되 근거를 밝힌다. `up`이면 그 방향의 남은 격차를 이어서 짚는다.
-- `competitor_gap_summary`: 위에서 확인된 근거만으로 1~2문장. 우리 `own_pages`에서 빠진 섹션·표·FAQ 이름을 그대로 지목하고, 근거가 된 입력(`top_source_urls`의 URL·`top_competitors_ranked`의 병원)을 밝힌다. 경쟁 페이지 원문을 읽지 않았으므로 "경쟁 페이지에는 ~이 있다"처럼 단정하지 않고, 확인되지 않은 수치·효과·순위는 쓰지 않는다.
+1. **약점 구간·수치**: `summary`에서 표본(`n`)이 있고 지표가 낮은 (keyword, category)만 약점으로 뽑는다. 표본 없는 구간은 만들지 않는다. 비율 수치는 입력값을 그대로 옮기고 새로 계산하거나 반올림하지 않는다.
+2. **`cause_type` 판정**: `citation_rate == 0`이면 `geo_index`(검색엔진·AI 크롤링/색인, HTML 가독성·구조화 문제), `citation_rate > 0`이면 `content_gap`(섹션·표·FAQ·근거 문장·신뢰 신호 부족). 단 `previous_cycle.effect`가 `flat`/`down`이면 지난주와 같은 원인을 그대로 반복하지 않고, 다른 원인으로 판단되면 그 근거를 밝힌다.
+3. **부족한 점 찾기**: `queries_by_segment`·`question_stats`(그 구간에서 가장 약한 질문)·`competitor_patterns`·`own_pages`를 대조해 우리 페이지에 빠진 것 1~3개를 지목한다 — **인용형**: 질문에 바로 답하는 문장·표·FAQ·JSON-LD / **추천형**: 시술 상세·원장·진료시간·예약 동선. `own_pages`가 없으면 나머지 입력만으로 판단한다.
+4. **요약 작성**: `competitor_gap_summary`에는 확인된 사실만 1~2문장. 경쟁 페이지 원문을 읽지 않았으므로 "경쟁 페이지에는 ~이 있다"처럼 단정하지 않고, 우리 페이지에서 빠진 섹션·표·FAQ 이름과 근거 입력(`top_source_urls`의 URL·`top_competitors_ranked`의 병원)만 밝힌다.
 
 ## 출력(JSON만)
 {"weaknesses": [{"keyword": str, "category": str, "citation_rate": float, "recommendation_rate": float, "cause_type": "geo_index" | "content_gap", "competitor_gap_summary": str}]}

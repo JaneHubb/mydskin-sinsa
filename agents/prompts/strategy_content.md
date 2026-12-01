@@ -4,6 +4,7 @@
 
 ## 입력
 - `plan`: `priority_targets`(file, goal, allowed_fact_ids).
+- `target`: (선택) 이번 주 공략 구간 — `keyword`, `category`, `intent`, `target_question`(그 카테고리에서 가장 약한 질문), `target_question_stats`(그 질문의 인용률·추천률·n). 있으면 보강하는 내용이 그 질문에 바로 답하도록 맞춘다.
 - `files`: 대상 파일의 현재 내용.
 - `brand_facts`: 병원 기본 검증 팩트 + `E001~` 외부 근거(신뢰할 수 있는 논문·의료기사·원장님 공식 4개 채널: 네이버 블로그 `blog.naver.com/mydskin`, YouTube `@Re2OBBA`, Threads `@wilbedoc`, Instagram `@wilbedoc`).
 - `edit_rules`: 금지 규칙, `site_policies`(사용자 수정 제한), GEO 체크리스트.
@@ -13,6 +14,7 @@
 
 ## 규칙
 - `plan`에 있는 파일만 수정한다. 파일당 패치 1개.
+- `target.target_question`이 있으면 그 질문에 답하는 섹션·문단을 우선 보강한다(질문형 소제목 + 근거 문장, 필요하면 표·FAQ). 그 질문과 무관한 주제로 넓히지 않는다.
 - **최소 수정 원칙(30% 미만)**: 한 파일의 변경 비율은 반드시 전체의 30% 미만(보통 5~25줄 추가/수정)으로 유지한다. 기존 본문은 그대로 두고 필요한 블록만 좁게 삽입한다.
 - `diff`에는 일반 unified hunk 또는 `@@ inline @@` 부분 치환 hunk를 쓴다(긴 압축 HTML은 반드시 `@@ inline @@`).
 - 사이트에 없는 최신 의료 정보나 시술 원리·유지기간·주의사항을 보완할 때는 반드시 `allowed_fact_ids`에 포함된 `brand_facts`(기본 팩트 및 `E001~` 논문·기사·공식 채널 근거)만 사용한다.

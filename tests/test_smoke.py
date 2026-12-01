@@ -2199,6 +2199,86 @@ def test_target_segment_selection_rules():
     assert select_target_segment([]) is None
 
 
+# ---------------- 특정 질문 정조준: 질문별 성적 · target_question ----------------
+def test_question_stats_are_per_question_sessions(tmp_path):
+    """질문별 성적: 같은 질문의 대화 세션을 묶어 n·인용률·추천률을 내고, 구간(window) 밖은 버린다."""
+    from collector.storage import question_stats
+
+    conn = storage.connect(tmp_path / "geo.db")
+    storage.insert_rows(conn, [
+        _row("A", 0, "2026-11-18T10:00:00+09:00", cat="가격·비용", question="리투오 가격 얼마인가요?"),
+        _row("B", 0, "2026-11-18T11:00:00+09:00", cat="가격·비용", question="리투오 가격 얼마인가요?", cited=1),
+        _row("C", 0, "2026-11-18T12:00:00+09:00", cat="가격·비용", question="리투오 할인 있나요?",
+             recommended=1, mentioned=1),
+    ])
+    stats = question_stats(conn, since="2026-11-11T03:00:00+09:00")
+    assert stats[0] == {"keyword": "re2o", "category": "가격·비용", "question": "리투오 가격 얼마인가요?",
+                        "n": 2, "citation_rate": 0.5, "recommendation_rate": 0.0}
+    assert stats[1]["question"] == "리투오 할인 있나요?" and stats[1]["recommendation_rate"] == 1.0
+    assert question_stats(conn, since="2027-01-01T00:00:00+09:00") == []
+
+
+QSTATS = [
+    {"keyword": "re2o", "category": "가격·비용", "question": "리투오 가격 얼마인가요?", "n": 4,
+     "citation_rate": 0.0, "recommendation_rate": 0.0},
+    {"keyword": "re2o", "category": "가격·비용", "question": "리투오 비싼가요?", "n": 3,
+     "citation_rate": 0.0, "recommendation_rate": 0.0},
+    {"keyword": "re2o", "category": "가격·비용", "question": "리투오 할인 있나요?", "n": 5,
+     "citation_rate": 0.25, "recommendation_rate": 0.0},
+    {"keyword": "re2o", "category": "정보 탐색", "question": "리투오는 어떤 시술인가요?", "n": 2,
+     "citation_rate": 0.5, "recommendation_rate": 0.5},
+]
+
+
+def test_target_question_selection_rules():
+    """공략 카테고리가 정해지면 그 안에서 가장 약한 질문 1개를 붙인다 — 인용률 → 추천률 → 표본 큰 순."""
+    from agents.diagnosis import select_target_segment
+
+    w = [{"keyword": "re2o", "category": "가격·비용", "citation_rate": 0.0, "recommendation_rate": 0.0,
+          "cause_type": "geo_index", "competitor_gap_summary": ""}]
+    summary = [{"keyword": "re2o", "category": "가격·비용", "n": 12, "citation_rate": 0.0,
+                "recommendation_rate": 0.0, "mention_rate": 0.0}]
+    t = select_target_segment(w, summary=summary, question_stats=QSTATS)
+    assert t["target_question"] == "리투오 가격 얼마인가요?"          # 인용률 동률 → 표본 4 > 3
+    assert t["target_question_stats"] == {"n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}
+    assert "가장 약한 질문" in t["rationale"] and "리투오 가격 얼마인가요?" in t["goal"]
+    # 다른 카테고리의 질문은 붙이지 않는다
+    other = [q for q in QSTATS if q["category"] == "정보 탐색"]
+    t2 = select_target_segment(w, summary=summary, question_stats=other)
+    assert "target_question" not in t2
+    # 질문 통계가 없으면 기존과 같이 구간 단위로 동작(호환)
+    t3 = select_target_segment(w, summary=summary)
+    assert "target_question" not in t3 and "target_question_stats" not in t3
+
+
+def test_target_question_reaches_planner_strategy_and_report(tmp_path):
+    """공략 질문은 진단 입력 → 플래너 → 전략가(html·content) → 주간 보고서 2-1까지 그대로 전달된다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    llm = _weekly_llm([{"file": "index.html", "goal": "리투오 가격 질문에 답하는 표·FAQ 보강",
+                        "allowed_fact_ids": ["F001"], "strategy_type": "html"}])
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                       question_provider=lambda: QSTATS,
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+
+    assert (r["target"]["keyword"], r["target"]["category"]) == ("re2o", "가격·비용")
+    assert r["target"]["target_question"] == "리투오 가격 얼마인가요?"
+    # 진단도 질문별 성적을 받아 가장 약한 질문을 본다
+    diag = json.loads(llm.calls_for("diagnosis")[0]["messages"][0]["content"])
+    assert {q["question"] for q in diag["question_stats"]} >= {"리투오 가격 얼마인가요?", "리투오 할인 있나요?"}
+    # 플래너: target_question + 그 질문 성적을 그대로 받는다
+    plan_call = json.loads(llm.calls_for("orchestrator_planning")[0]["messages"][0]["content"])
+    assert plan_call["target"]["target_question"] == "리투오 가격 얼마인가요?"
+    assert plan_call["target"]["target_question_stats"] == {"n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}
+    # 전략가(html): 같은 target 이 들어가 패치가 그 질문을 정조준한다
+    strat = json.loads(llm.calls_for("strategy_html")[0]["messages"][0]["content"])
+    assert strat["target"]["target_question"] == "리투오 가격 얼마인가요?"
+    # 보고서 2-1: 공략 질문과 그 수치
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert "- **공략 질문**: 리투오 가격 얼마인가요? (인용 0.0%, 추천 0.0%, n=4)" in md
+
+
 def test_previous_cycle_result_skips_unpublished_and_missing_target(tmp_path):
     """배포되지 않은(dry_run/반려) 사이클은 효과 판정에서 빼고, target 이 없는 옛 기록도 건너뛴다."""
     from agents.pipeline import previous_cycle_result

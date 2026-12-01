@@ -290,6 +290,23 @@ def summarize(conn, since: str | None = None,
     return summary, patterns
 
 
+def question_stats(conn, since: str | None = None) -> list[dict]:
+    """(keyword, category) 안 **질문별** 성적 — 주간 진단이 '가장 약한 질문' 하나를 정조준하게 하는 입력.
+
+    단위는 `summarize`와 같은 대화 세션이다. 각 항목: keyword, category, question, n,
+    citation_rate, recommendation_rate. 정렬: keyword → category → question(수치 없이 재현 가능).
+    """
+    rows = _rows(conn, since)
+    out = []
+    for (kw, cat, q), ss in _group(sessions(rows), lambda s: (s["keyword"], s["category"], s["question"])).items():
+        if not (q or "").strip():
+            continue
+        r = _rates(ss)
+        out.append({"keyword": kw, "category": cat, "question": q, "n": r["n"],
+                    "citation_rate": r["citation_rate"], "recommendation_rate": r["recommendation_rate"]})
+    return sorted(out, key=lambda s: (s["keyword"], s["category"], s["question"]))
+
+
 def window_info(conn, since: str | None, until: str | None = None) -> dict:
     """주간 분석 구간의 표본 현황(수집 공백 일수 포함)."""
     from datetime import date, timedelta
