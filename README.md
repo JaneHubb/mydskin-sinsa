@@ -80,6 +80,7 @@ tail -n 40 logs/collect.log
 - `discover`는 `claude` CLI(WebSearch)를 쓰므로 cron을 거는 계정으로 `claude` 로그인이 되어 있어야 합니다(`.env`의 `CLAUDE_CLI_PATH`).
 - `queries.json`은 월간 `discover`가 갱신합니다. **카테고리는 고정**이고 질문만 바뀝니다(같은 의도면 문구 그대로 → 대시보드 시계열 비교가 끊기지 않음).
   - 새 질문은 ① 이번 달 급상승 ② 웹 트렌드·GPT 후속 질문에 2개월 연속 등장 ③ GPT 후속 질문 30일 내 5회 이상일 때만 추가
+  - 새 질문은 교과서형 정의("○○ 원리가 뭐야?")가 아니라 **환자가 병원을 고르는 판단에 쓰는 질문**(피부 고민·나이별 시술 선택 기준, 통증·다운타임 관리, 정품·용량 확인, 상담 절차, 비용 산정 구조)으로 설계합니다. 후속 질문은 모든 카테고리에서 그 주제를 "그 기준을 병원에서 어떻게 확인하고 고를지"로 잇고, 브랜드명·지역명은 병원 추천 카테고리의 지역 질문에만 넣습니다(기존 유지 질문은 문구를 바꾸지 않음)
   - 기존 질문은 웹 트렌드와 GPT 후속 질문 **양쪽에서 2개월 연속** 사라졌을 때만 제거(`manual_queries.json`은 제거 안 함)
   - 이력은 [`re2omyd/queries.history.json`](config/sites/re2omyd/queries.history.json) · [`sinsa/queries.history.json`](config/sites/sinsa/queries.history.json)에 쌓이고, 결과는 `reports/discover/discover_YYYYMMDD.md`(확인한 출처·변경 이유 포함)와 `queries.meta.json`에 남습니다
 

@@ -115,6 +115,12 @@ class FactExtractor(BaseAgent):
 
 
 class Onboarding:
+    """레포·홈페이지 분석 → config 3종 생성(GEO 점검까지).
+
+    질문 목록 생성·갱신은 여기서 하지 않는다 — 최초 목록과 월간 갱신 모두 `QueryDiscoveryAgent`
+    (=`prompts/query_discovery.md`) 단일 경로를 쓴다. 온보딩에 별도 질문 프롬프트를 두면 규칙이 갈라진다.
+    """
+
     def __init__(self, llm, repo, http, config_dir: str | Path = "config"):
         self.extractor, self.repo, self.http = FactExtractor(llm), repo, http
         self.config_dir = Path(config_dir)
