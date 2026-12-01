@@ -23,6 +23,24 @@ from .schemas import Plan, PlannerResult, PriorityTarget
 FACT_CATEGORY_PREFIX = "사실 정합성("
 
 QUESTION_FIELDS = ("question", "n", "citation_rate", "recommendation_rate")
+METRIC_FIELDS = ("n", "citation_rate", "recommendation_rate")
+
+
+def planner_target(target: dict | None) -> dict:
+    """플래너 LLM에 넘길 `target` — 노출 지표(`n`·`citation_rate`·`recommendation_rate`)를 **한 벌만** 담는다.
+
+    `target_question`이 있으면 그 세 키에 **그 질문**의 성적을 담고, 같은 수치를 되풀이하던 `target_question_stats`
+    중복 dict 는 뺀다. `target_question`이 없으면 카테고리 성적이 그대로 남는다.
+    원본 `target`(`select_target_segment` 반환)은 그대로 두므로 보고서(`weekly_report_md`) 2-1 의 질문 수치와
+    대시보드·에디터 입력은 바뀌지 않는다.
+    """
+    out = dict(target or {})
+    qstats = out.pop("target_question_stats", None) or {}
+    if out.get("target_question"):
+        for k in METRIC_FIELDS:
+            if qstats.get(k) is not None:
+                out[k] = qstats[k]
+    return out
 
 
 def _weakest_question(question_stats: list[dict] | None, keyword: str, category: str) -> dict | None:
@@ -168,12 +186,13 @@ class PlannerAgent(BaseAgent):
 
         성적표(`summary`)는 넘기지 않는다 — `target` 이 그 카테고리·질문의 지표를 이미 담고 있고, 성적표 전량은
         중복 입력이라 토큰만 늘린다(보고서 `## 1. 현재 성적표` 는 파이프라인이 `result["scorecard"]` 로 그린다).
+        `target` 도 `planner_target()` 을 거쳐 지표를 한 벌만 남긴다(공략 질문이 있으면 그 질문의 성적).
         반환값은 코드로 다시 검증한다 — 수정 가능한 파일 1개만 남기고, `conflict: true` 팩트는 허용 목록에서 뺀다.
         """
         profile = site_profile or {}
         facts = list((brand_facts or {}).get("facts", []))
         payload = {
-            "target": target,
+            "target": planner_target(target),  # 지표는 한 벌만(질문이 있으면 그 질문 성적) — 중복 성적표 없음
             "competitor_page": competitor_page or {},
             "own_pages": own_pages or [],
             "previous_cycle": previous_cycle,

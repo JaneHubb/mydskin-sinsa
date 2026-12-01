@@ -2041,6 +2041,9 @@ def test_planner_prompt_lists_five_inputs_without_scorecard():
     numbered = [ln for ln in head.splitlines() if ln[:2] in {"1)", "2)", "3)", "4)", "5)", "6)"}]
     assert [ln.split("`")[1] for ln in numbered] == ["target", "competitor_page", "own_pages",
                                                       "previous_cycle", "editable_pages"]
+    # target 지표는 한 벌만 — 중복 `target_question_stats` 언급이 없고 질문/카테고리 기준을 밝힌다
+    assert "target_question_stats" not in head and "한 벌만" in head
+    assert "`target_question`이 있으면 그 세 키가 **그 질문**의 성적" in head
     diag = text.split("### 1. 원인 진단")[1].split("### 2.")[0]
     assert "1) **질문이 묻는 핵심 정보 파악**" in diag
     assert "2) **경쟁 페이지의 충족 방식 확인**" in diag
@@ -2270,6 +2273,33 @@ def test_target_question_selection_rules():
     assert "target_question" not in t3 and "target_question_stats" not in t3
 
 
+def test_planner_payload_keeps_single_set_of_metrics():
+    """플래너 LLM 입력의 `target` 은 지표를 한 벌만 담는다 — 질문이 있으면 그 질문 성적, 중복 dict 는 없다."""
+    from agents.planner import PlannerAgent
+
+    llm = MockLLM({"planner": {"diagnosis": {"cause_type": "geo_index", "diagnosis_summary": "s"},
+                               "plan": {"priority_targets": [{"file": "index.html", "goal": "g",
+                                                              "allowed_fact_ids": [], "strategy_type": "html"}]}}})
+    target = {"keyword": "re2o", "category": "가격·비용", "n": 12, "citation_rate": 0.25,
+              "recommendation_rate": 0.1, "intent": "most_cited", "rationale": "r", "goal": "g",
+              "target_question": "리투오 가격 얼마인가요?",
+              "target_question_stats": {"n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}}
+    PlannerAgent(llm).run(target=target, site_profile=PROFILE, brand_facts=FACTS)
+    sent = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])["target"]
+
+    assert "target_question_stats" not in sent                      # 중복 성적표는 LLM 에 넘기지 않는다
+    assert (sent["n"], sent["citation_rate"], sent["recommendation_rate"]) == (4, 0.0, 0.0)  # 질문 성적 한 벌
+    assert sent["target_question"] == "리투오 가격 얼마인가요?" and sent["category"] == "가격·비용"
+    assert (target["n"], target["target_question_stats"]["n"]) == (12, 4)  # 원본(보고서·대시보드용)은 그대로
+
+    # 공략 질문이 없으면 카테고리 성적 한 벌만 남는다
+    cat_only = {k: v for k, v in target.items() if not k.startswith("target_question")}
+    PlannerAgent(llm).run(target=cat_only, site_profile=PROFILE, brand_facts=FACTS)
+    sent2 = json.loads(llm.calls_for("planner")[-1]["messages"][0]["content"])["target"]
+    assert (sent2["n"], sent2["citation_rate"], sent2["recommendation_rate"]) == (12, 0.25, 0.1)
+    assert "target_question" not in sent2 and "target_question_stats" not in sent2
+
+
 def test_target_question_reaches_planner_editor_and_report(tmp_path):
     """공략 질문은 Step 0 → 플래너 → 에디터(html·content) → 주간 보고서 2-1까지 그대로 전달된다."""
     cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
@@ -2283,10 +2313,12 @@ def test_target_question_reaches_planner_editor_and_report(tmp_path):
 
     assert (r["target"]["keyword"], r["target"]["category"]) == ("re2o", "가격·비용")
     assert r["target"]["target_question"] == "리투오 가격 얼마인가요?"
-    # 플래너: target_question + 그 질문 성적을 그대로 받는다
+    # 플래너: target_question + 그 질문 성적을 '한 벌만' 받는다(중복 target_question_stats 없음)
     plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
     assert plan_call["target"]["target_question"] == "리투오 가격 얼마인가요?"
-    assert plan_call["target"]["target_question_stats"] == {"n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}
+    assert "target_question_stats" not in plan_call["target"]
+    assert (plan_call["target"]["n"], plan_call["target"]["citation_rate"],
+            plan_call["target"]["recommendation_rate"]) == (4, 0.0, 0.0)   # 카테고리(8회)가 아니라 질문 성적
     # 에디터(html): 같은 target 이 들어가 패치가 그 질문을 정조준한다
     strat = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
     assert strat["target"]["target_question"] == "리투오 가격 얼마인가요?"
