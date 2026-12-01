@@ -33,7 +33,7 @@
     {
       "keyword": "스킨보톡스",
       "hour_parity": "odd",
-      "site": "sinsa",
+      "site": "skin-botox",
       "discover_context": "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: 스킨보톡스(피부 얕은 층 보툴리눔 톡신 시술)"
     }
   ],
@@ -54,7 +54,10 @@
       "config_dir": "config/sites/re2omyd",
       "notes": "정적 HTML. CNAME·privacy.html·Supabase 상담게시판 보호 필수."
     },
-    "sinsa": {
+    "skin-botox": {
+      "former_ids": [
+        "sinsa"
+      ],
       "homepage_url": "http://www.mydskin.co.kr/sinsa/",
       "repo": "",
       "deploy_mode": "cafe24_sftp",
@@ -66,7 +69,7 @@
         "https://re2omyd.com"
       ],
       "canonical_sources": {},
-      "config_dir": "config/sites/sinsa",
+      "config_dir": "config/sites/skin-botox",
       "notes": "Cafe24 SFTP(www/sinsa/) 직접 미러링·배포 연결. 표준 도메인은 http://www.mydskin.co.kr/sinsa/ 이고 mydcompany.cafe24.com 은 같은 서버의 임시 도메인(별칭). 사이트 문서의 canonical·JSON-LD·sitemap·llms.txt 는 표준 도메인으로 유지한다(scripts/switch_sinsa_mydskin.py)."
     }
   }
