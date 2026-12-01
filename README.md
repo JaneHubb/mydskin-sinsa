@@ -35,10 +35,17 @@ cd ~/rejuvenor-geo && conda activate geo
 | 최신 코드 받기 | `git pull` |
 | **미리보기** — 무엇을 고칠지만 보기 (홈페이지는 그대로) | `python run.py weekly --target all --dry-run` |
 | **실제 반영** — 검수 통과 시 홈페이지에 반영 | `python run.py weekly --target all` |
-| 대시보드 새로 만들기 | `python run.py dashboard` |
+| **한 사이트만** — re2omyd 만 | `python run.py weekly --target re2omyd` |
+| **한 사이트만** — 신사점만 | `python run.py weekly --target sinsa` |
+| 대시보드 만들고 바로 열기 | `python run.py dashboard && open reports/dashboard/index.html` |
+| 집계·업로드까지 한 번에 (매일 23:30 자동 실행과 같은 일) | `python run.py daily` |
 | 자동 수집이 잘 도는지 확인 | `tail -n 40 logs/collect.log` |
 
 처음이거나 코드를 바꾼 직후라면 **미리보기를 먼저** 돌려 보세요. 홈페이지에 아무것도 반영되지 않아 안전합니다.
+
+`--target` 자리에는 `all`·`re2omyd`·`sinsa` 중 하나를 넣습니다. 어느 명령에든 `--dry-run`을 붙이면 미리보기만 하고, 고칠 내용은 `reports/dry_run/<사이트>/`에 남습니다.
+
+`python run.py dashboard`는 `reports/dashboard/index.html`을 다시 그려 브라우저로 엽니다(서버 반영 없음).
 
 ---
 
