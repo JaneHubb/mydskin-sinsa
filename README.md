@@ -73,7 +73,12 @@ tail -n 40 logs/collect.log
 |---|---|---|
 | 매시 정각 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `collect` | `re2o`와 `스킨보톡스` 두 키워드 ChatGPT 동시 수집 (`slot_hours=1`, 키워드당 하루 24세션) |
 | 매일 23:30 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `daily` | 수집 데이터 집계 및 대시보드 업데이트 |
+| 매월 1일 04:15 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `discover` | 질문 리스트 월간 재생성 — 키워드별 `queries.json`을 새로 만들고, 덮어쓰기 전 목록은 `config/sites/<사이트>/backups/queries_YYYYMMDD.json`에 보관(매시 `collect`와 겹치지 않게 15분) |
 | 매주 월 21:30 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `weekly --target all` | 주간 진단·전략·검수·자동 반영 |
+
+- 서버용 crontab은 `python3 scripts/cron_schedule.py <프로젝트 절대경로>`가 서버 시간대에 맞춰 출력합니다(collect 매시·수 03시 제외 / weekly 수 03:00 / daily 23:30 / discover 매월 1일 04:15 KST).
+- `discover`는 `claude` CLI(WebSearch)를 쓰므로 cron을 거는 계정으로 `claude` 로그인이 되어 있어야 합니다(`.env`의 `CLAUDE_CLI_PATH`).
+- `queries.json`은 월간 `discover`가 통째로 새로 쓰고, `manual_queries.json`에 적어 둔 질문은 그때마다 자동 병합됩니다.
 
 ---
 

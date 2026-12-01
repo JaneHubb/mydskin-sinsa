@@ -86,9 +86,12 @@ chmod 700 ~/rejuvenor-geo/data ~/rejuvenor-geo/data/chrome_profile; chmod 600 ~/
 0 0-2,4-23 * * 3  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh collect
 0 3 * * 3  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh weekly --target re2omyd --dry-run
 30 23 * * *  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh daily
+15 4 1 * *  /home/<계정>/rejuvenor-geo/scripts/cron_run.sh discover
 ```
 
 - **weekly는 매주 수요일 03:00(KST)**에 돌고, 그 1시간은 collect를 비워 둡니다(수집 167회/주). UTC 서버라면 `0 18 * * 2`처럼 자동 변환된 줄이 출력됩니다. 변환은 `scripts/cron_schedule.py`가 하며, collect의 짝/홀수 키워드 판정은 코드가 KST로 계산하므로 서버 시간대와 무관합니다.
+- **discover는 매월 1일 04:15(KST)**에 질문 리스트(`queries.json`)를 새로 만듭니다. 매시 collect(분 0)와 겹치지 않게 15분에 두고, 덮어쓰기 전 목록은 `config/sites/<사이트>/backups/queries_YYYYMMDD.json`(git 제외)에 자동 보관합니다. UTC 서버에서는 KST 04:15가 지난달 말일이라 cron 일(day)로 표현할 수 없어, 1일에 돌도록 `15 0 1 * *`(현지 00:15 = KST 09:15)로 자동 보정됩니다.
+- discover도 `claude` CLI(WebSearch)를 쓰므로 `weekly`와 같은 계정으로 `claude` 로그인이 되어 있어야 합니다. 로그는 `logs/discover.log`.
 - weekly는 최근 7일(직전 weekly 실행이 더 오래됐으면 그 이후 전부)의 수집분을 읽습니다. 수집이 빠진 날이 있어도 모인 표본만으로 진행하고, 공백 날짜는 결과의 `data_window.missing_days`에 남습니다.
 - 로그: `logs/collect.log`, `logs/daily.log`, `logs/weekly.log` (시작·종료 시각과 종료 코드 포함)
 - 앞 회차가 아직 돌고 있으면 이번 회차는 건너뜁니다(`flock`).

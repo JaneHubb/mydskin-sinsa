@@ -6,6 +6,7 @@ run_revision_loop()만 따로 떼어 쓸 수 있다.
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +19,8 @@ from .prechecks import norm_path
 from .query_discovery import QueryDiscoveryAgent
 from .schemas import Diagnosis, GateDecision, PatchSet, Plan, QuerySet, Violation, Weakness
 from .strategy import StrategyAgent
+
+KST = timezone(timedelta(hours=9))
 
 
 @dataclass
@@ -185,6 +188,23 @@ def _merge_manual_queries(config_dir: Path, sets: list[QuerySet]) -> list[QueryS
     return merged
 
 
+def backup_queries(path: str | Path, dest_dir: str | Path | None = None, *, now: datetime | None = None) -> Path | None:
+    """queries.json 을 덮어쓰기 전에 날짜별 백업을 남긴다(지난달 질문 목록을 잃지 않도록).
+
+    같은 날 이미 백업이 있으면 그대로 둔다(그날 첫 상태 = 이번 재생성 전 목록).
+    반환: 백업 파일 경로(원본이 없으면 None). 기본 위치는 queries.json 옆 `backups/queries_YYYYMMDD.json`(git 제외).
+    """
+    src = Path(path)
+    if not src.exists():
+        return None
+    dest = Path(dest_dir or src.parent / "backups") / f"queries_{(now or datetime.now(KST)):%Y%m%d}.json"
+    if dest.exists():
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    return dest
+
+
 class GeoPipeline:
     def __init__(self, *, llm, config_dir: str | Path, repo, publisher,
                  summary_provider: Callable[[], tuple[list[dict], list[dict]]] | None = None,
@@ -195,6 +215,7 @@ class GeoPipeline:
         self.window_provider = window_provider  # 분석 구간 표본 현황(수집 공백 포함) 기록용
         self.trace_dir = Path(trace_dir) if trace_dir else None
         self.strict_omission_check, self.max_rejections = strict_omission_check, max_rejections
+        self.last_queries_backup: Path | None = None  # discover 직전 목록 백업 위치(로그·검토용)
         self.query_agent = QueryDiscoveryAgent(llm)
         self.diagnosis_agent = DiagnosisAgent(llm)
         self.evidence_agent = EvidenceResearchAgent(llm)
@@ -216,6 +237,7 @@ class GeoPipeline:
         sets = _merge_manual_queries(self.config_dir, sets)
         path = self.config_dir / "queries.json"
         old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        self.last_queries_backup = backup_queries(path) if path.exists() else None  # 덮어쓰기 전 보관
         done = {s.keyword.casefold() for s in sets}
         keep = [q for q in old if q.get("brand") == brand and q["keyword"].casefold() not in done]
         self.config_dir.mkdir(parents=True, exist_ok=True)

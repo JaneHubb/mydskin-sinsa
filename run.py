@@ -160,7 +160,8 @@ def main() -> None:
                 old[k["keyword"]] = {"generated_at": datetime.now(KST).isoformat(timespec="seconds"),
                                      "discover_context": k.get("discover_context"), **meta}
                 log.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개{searches} → {cfg / 'queries.json'}")
+            print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개{searches} → {cfg / 'queries.json'}"
+                  + (f" (이전 목록 백업: {pipe.last_queries_backup})" if pipe.last_queries_backup else ""))
         return
 
     if a.command == "collect":  # 매시. LLM 미사용. --keyword 생략 시 등록된 모든 키워드 순차 수집.

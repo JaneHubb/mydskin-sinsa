@@ -811,11 +811,11 @@ def test_weekly_window_tolerates_missing_days(tmp_path):
     assert r["status"] == "no_data" and r["data_window"]["sessions"] == 0 and len(r["data_window"]["missing_days"]) == 8
 
 
-@pytest.mark.parametrize("tz, weekly, skip, daily", [
-    ("Asia/Seoul", "0 3 * * 3", "0 0-2,4-23 * * 3", "30 23 * * *"),
-    ("UTC", "0 18 * * 2", "0 0-17,19-23 * * 2", "30 14 * * *"),   # KST 수 03:00 = UTC 화 18:00
+@pytest.mark.parametrize("tz, weekly, skip, daily, monthly", [
+    ("Asia/Seoul", "0 3 * * 3", "0 0-2,4-23 * * 3", "30 23 * * *", "15 4 1 * *"),
+    ("UTC", "0 18 * * 2", "0 0-17,19-23 * * 2", "30 14 * * *", "15 0 1 * *"),   # KST 수 03:00 = UTC 화 18:00 / KST 1일 04:15 = UTC 전달 말일 → 1일 00:15 보정
 ])
-def test_cron_schedule_kst_conversion(tz, weekly, skip, daily):
+def test_cron_schedule_kst_conversion(tz, weekly, skip, daily, monthly):
     import os
     import subprocess
     import sys
@@ -826,6 +826,10 @@ def test_cron_schedule_kst_conversion(tz, weekly, skip, daily):
     assert f"{weekly}  /srv/geo/scripts/cron_run.sh weekly --target re2omyd --dry-run" in jobs
     assert f"{skip}  /srv/geo/scripts/cron_run.sh collect" in jobs  # weekly 시각 1슬롯만 collect 제외
     assert f"{daily}  /srv/geo/scripts/cron_run.sh daily" in jobs
+    # 월간 discover: 매월 1일, collect 정각(분 0)과 겹치지 않게 분 15
+    discover = [l for l in jobs if l.endswith(" discover")]
+    assert discover == [f"{monthly}  /srv/geo/scripts/cron_run.sh discover"]
+    assert discover[0].split()[0] == "15" and discover[0].split()[2] == "1"  # 분 15 · 매월 1일
     # 일주일 168시간 중 collect 는 정확히 167번
     hours = 0
     for l in jobs:
@@ -835,6 +839,34 @@ def test_cron_schedule_kst_conversion(tz, weekly, skip, daily):
                                                           for a in f.split(",")), [])
             hours += len(expand(h, list(range(24)))) * len(expand(dow, list(range(7))))
     assert hours == 167
+
+
+def test_discover_backs_up_queries_before_overwrite(tmp_path):
+    """월간 discover 가 queries.json 을 새로 쓰기 전에 지난 목록을 날짜별 backups/ 에 남긴다."""
+    from agents.pipeline import backup_queries
+
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    path = cfg / "queries.json"
+    assert backup_queries(path) is None  # 처음 생성이면 백업할 원본이 없다
+
+    old = [{"brand": "마이디피부과 신사점", "keyword": "re2o",
+            "categories": [{"name": "지난달 카테고리", "queries": [{"main": "지난달 질문", "followups": []}]}]}]
+    path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    llm = MockLLM({"query_discovery": {"brand": "x", "keyword": "x", "categories": [
+        {"name": "비교·추천", "queries": [{"main": "이번달 질문", "followups": ["가격은?"]}]}]}})
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None)
+    pipe.discover_queries(["re2o"], brand="마이디피부과 신사점")
+
+    backups = sorted((cfg / "backups").glob("queries_*.json"))
+    assert len(backups) == 1 and backups[0].name == f"queries_{datetime.now(KST):%Y%m%d}.json"
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == old  # 덮어쓰기 전 내용 그대로
+    assert pipe.last_queries_backup == backups[0]
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["categories"][0]["queries"][0]["main"] == "이번달 질문"
+
+    # 같은 날 다시 돌려도 그날 첫 백업(이번 재생성 전 상태)은 덮어쓰지 않는다
+    pipe.discover_queries(["re2o"], brand="마이디피부과 신사점")
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == old
 
 
 def test_trace_names_are_kst(tmp_path, monkeypatch):
