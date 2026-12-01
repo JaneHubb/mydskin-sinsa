@@ -80,19 +80,19 @@ class QueryDiscovery(_Strict):
 
 
 # 2. PlannerAgent (Step 0 은 agents/planner.py 의 select_target_segment — LLM 없음)
-# 원인 유형(`cause_type`)은 Python(Step 0)이 정하고, 플래너는 순수 진단만 한다 — 파일 선택은 에디터(Step 3) 몫이다.
+# 원인 유형(`cause_type`)은 Python(Step 0)이 정해 파이프라인 상태에 붙인다 — 플래너 LLM 출력이 아니다.
 class PlannerResult(_Strict):
-    """플래너 출력(순수 진단): 왜 지는지 · 무엇이 없는지 · 에디터에게 줄 1문장 목표.
+    """플래너 출력(필드 2개): 질문 분석(비교 기준 체크리스트 포함) · 경쟁 대비 격차.
 
-    `cause_type` 은 Python 이 정한 값을 그대로 되돌려 받는다(`geo_index` = 구조·색인 문제,
-    `content_gap` = 추천·의료 답변 근거 내용 부족). 수정 파일·편집 방식은 담지 않는다.
+    1) `question_analysis` — 공략 질문의 의도와, 그 질문에 답하는 데 필요한 핵심 요소(비교 기준)를 함께 적는다.
+    2) `gaps` — 그 기준으로 경쟁 페이지와 우리 페이지를 비교해 빠졌거나 부족한 것(묻혀 있거나 두루뭉술한 것 포함).
+
+    `cause_type`(geo_index/content_gap)·`goal`·`diagnosis_summary`·`required_evidence` 는 담지 않는다 —
+    `cause_type` 은 Python 이 정해 파이프라인 상태에 붙이고(`agents/planner.py`), 수정 파일·방향은 에디터 몫이다.
     """
 
-    cause_type: Literal["geo_index", "content_gap"]
-    diagnosis_summary: str
+    question_analysis: str
     gaps: list[str] = Field(default_factory=list)
-    required_evidence: list[str] = Field(default_factory=list)
-    goal: str = ""
 
 
 class Violation(_Strict):
@@ -151,7 +151,16 @@ class EvidenceItem(_Strict):
 
 
 class EvidenceSet(_Strict):
-    evidences: list[EvidenceItem]
+    """웹 서처 출력: 추가 검색이 필요했는지(자율 판단) + 그 이유 + 확인된 근거(불필요하면 빈 목록).
+
+    `search_needed` 가 False 면 추가 `WebSearch`/`WebFetch` 를 하지 않았다는 뜻이다 — 이미 받은 검증 팩트·참고
+    페이지 본문으로 격차를 메울 수 있다는 판단이므로 검색·토큰을 쓰지 않는다(`evidences` 는 비어 있거나 그 본문에서
+    발췌한 것만 담는다).
+    """
+
+    search_needed: bool = True
+    reason: str = ""
+    evidences: list[EvidenceItem] = Field(default_factory=list)
 
 
 class ExtractedFacts(_Strict):

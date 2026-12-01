@@ -10,11 +10,13 @@
    원인 유형(`cause_type`)도 Python 이 정한다(`cause_type_of`) — 인용률 0% 면 `geo_index`, 인용되는데 추천으로
    이어지지 않으면 `content_gap`, 같은 대상이 지난 사이클에 `flat`/`down` 이었으면 둘을 뒤집고, 정본과 다른
    사실 표기(온보딩 감사)는 내용 정정이므로 `content_gap` 으로 고정한다.
-1) `PlannerAgent`: **순수 진단**이다. 입력은 5종(공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 ·
-   검증 팩트·감사)뿐이고, 출력은 Python 이 정한 `cause_type` 을 그대로 쓴 원인 진단(`diagnosis_summary`)·격차
-   (`gaps`)·필요한 외부 근거(`required_evidence`)·에디터 목표 1문장(`goal`)이다. **어느 파일을 어떻게 고칠지는
-   에디터가 정한다** — 플래너는 파일을 고르지 않는다. 성적표(`summary`)는 0단계 선정과 보고서 `## 1. 현재 성적표`에만
-   쓰고 LLM 에는 넘기지 않는다 — 공략 대상(`target`)이 그 카테고리·질문의 `n`·인용률·추천률을 이미 담고 있다.
+1) `PlannerAgent`: **질문 분석·격차 분석** 두 필드만 낸다 — `question_analysis`(질문 의도 + 그 질문에 답하는 데
+   필요한 핵심 요소를 비교 기준 체크리스트로 함께) · `gaps`(그 기준으로 경쟁 페이지와 우리 페이지를 비교해 빠진·부족한
+   것, 묻혀 있거나 두루뭉술한 것 포함). 입력은 5종(공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 ·
+   검증 팩트·감사)뿐이다. 원인 유형(`cause_type`)은 Python 이 정해 **파이프라인 상태**(`planner_state`)에 붙이고
+   LLM 에는 출력을 요구하지 않는다. **어느 파일을 어떻게 고칠지는 에디터가 정한다** — 플래너는 파일을 고르지 않는다.
+   성적표(`summary`)는 0단계 선정과 보고서 `## 1. 현재 성적표`에만 쓰고 LLM 에는 넘기지 않는다 — 공략 대상(`target`)이
+   그 카테고리·질문의 `n`·인용률·추천률을 이미 담고 있다.
 """
 from __future__ import annotations
 
@@ -156,7 +158,7 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
     2. 인용률 → 추천률이 낮은 카테고리부터(둘 다 0%처럼 동률이면 아래 규칙으로).
     3. 동률이면 ① 최근 사이클에서 공략한 적 없는 카테고리 ② 테스트 횟수(`n`)가 큰 카테고리 ③ 원래 순서.
 
-    반환: keyword·category·비율·n·intent·rationale(고른 이유)·goal(플래너에게 줄 공략 목표)와 **공략 질문 1개**
+    반환: keyword·category·비율·n·intent·rationale(고른 이유)·goal(이번 주 공략 목표 — 배포 커밋 메시지·대시보드용)와 **공략 질문 1개**
     (`target_question`, 있으면 그 질문의 성적 `target_question_stats`). 그 카테고리에 질문별 성적이 없으면
     `queries.json` 의 첫 질문을 쓴다 — 질문이 있는 한 공략 질문은 비지 않는다.
     """
@@ -254,8 +256,17 @@ def select_target_segment(summary: list[dict] | None = None, *, question_stats: 
     return out
 
 
+def planner_state(target: dict | None, planned: PlannerResult) -> dict:
+    """실행 기록·보고서에 남길 플래너 상태: LLM 출력 2필드 + Python 이 정한 `cause_type`.
+
+    `cause_type` 은 `planner_target()`(또는 파이프라인의 `target`)이 이미 담고 있는 Python 값이다 — LLM 에 다시
+    묻지 않고 그대로 붙인다. 보고서 `2-1`·대시보드·다음 사이클이 `planner` 하나만 읽으면 되게 한다.
+    """
+    return {**planned.model_dump(), "cause_type": str((target or {}).get("cause_type") or "")}
+
+
 class PlannerAgent(BaseAgent):
-    """Step 1: 순수 진단 — Python 이 정한 `cause_type` 을 근거로 진단·격차·에디터 목표만 낸다."""
+    """Step 1: 질문 분석·격차 분석 두 필드 — `cause_type` 은 Python 이 정해 파이프라인 상태에 붙인다."""
 
     name = "planner"
     prompt_file = "planner.md"
@@ -270,8 +281,7 @@ class PlannerAgent(BaseAgent):
         중복 입력이라 토큰만 늘린다(보고서 `## 1. 현재 성적표` 는 파이프라인이 `result["scorecard"]` 로 그린다).
         `target` 은 `planner_target()` 을 거쳐 지표를 한 벌만 남기고 `cause_type` 을 붙인다.
         파일 선택·편집 방식은 에디터 몫이라 여기서 다루지 않는다.
-        반환값은 코드로 다시 검증한다 — `cause_type` 은 Python 값으로 고정하고, `required_evidence` 는
-        `content_gap` 이고 경쟁 페이지가 이미 받아 둔 논문·기사(`reference`)일 때만 남긴다(그 본문이 곧 근거다).
+        반환은 정확히 2필드(`question_analysis`·`gaps`)다 — `cause_type` 은 `planner_state()` 가 파이프라인에서 붙인다.
         """
         payload = {
             "target": planner_target(target, previous_cycle=previous_cycle, audit_findings=audit_findings),
@@ -282,13 +292,5 @@ class PlannerAgent(BaseAgent):
             "audit_findings": audit_findings or [],
         }
         res: PlannerResult = self._call(payload, history=None)  # 독립 단발 호출(이전 사이클 기억 없음)
-        cause = payload["target"]["cause_type"]
-        want_evidence = cause == "content_gap" and (competitor_page or {}).get("page_kind") != "reference"
-        return PlannerResult(
-            cause_type=cause,
-            diagnosis_summary=res.diagnosis_summary,
-            gaps=[str(g).strip() for g in res.gaps if str(g).strip()][:6],
-            required_evidence=[str(e).strip() for e in res.required_evidence if str(e).strip()][:6]
-            if want_evidence else [],
-            goal=res.goal,
-        )
+        return PlannerResult(question_analysis=str(res.question_analysis or "").strip(),
+                             gaps=[str(g).strip() for g in res.gaps if str(g).strip()][:8])

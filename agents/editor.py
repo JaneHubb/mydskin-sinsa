@@ -1,10 +1,10 @@
 """에디터(Editor) — 검수(Verifier)에 넘길 부분 diff 패치를 만드는 Step 3.
 
-플래너는 진단(`cause_type`)만 내고, **어느 파일 하나를 어떻게 고칠지는 이 단계가 정한다**: 후보 파일
+플래너는 질문 분석·격차(`question_analysis`·`gaps`)만 내고, **어느 파일 하나를 어떻게 고칠지는 이 단계가 정한다**: 후보 파일
 (`editable_pages`, 전문은 `files`, 구조는 `own_pages`) 중 격차를 가장 잘 메우는 **1개**를 골라 `target_file` 로
 밝히고, 그 파일의 부분 diff 패치를 낸다(한 주에 파일 1개 원칙).
 
-원인 유형(`diagnosis.cause_type`)이 프롬프트를 가른다.
+원인 유형(`cause_type`)이 프롬프트를 가른다 — 플래너 LLM 출력이 아니라 Python 이 정해 넘긴 값이다.
 - `geo_index`: 구조·태그 보강(`editor_html.md`) — 가독성·검색 노출
 - `content_gap`: 의료 정보·소식 보강(`editor_content.md`) — 웹 서처가 모은 근거로 내용 보강
 
@@ -52,19 +52,20 @@ class EditorAgent(BaseAgent):
     prompt_file = "editor_html.md"
     schema = EditorResult
 
-    def run(self, *, diagnosis: PlannerResult, editable_pages: list[str], files: dict[str, str],
+    def run(self, *, diagnosis: PlannerResult, cause_type: str, editable_pages: list[str], files: dict[str, str],
             brand_facts: dict, edit_rules: dict, own_pages: list[dict] | None = None,
             violations: list[Violation] | None = None, competitor_page: dict | None = None,
             target: dict | None = None, previous_cycle: dict | None = None) -> EditorResult:
-        """`diagnosis`: 플래너의 순수 진단(`cause_type`·`gaps`·`goal`) — 프롬프트와 GEO 기법 후보를 가른다.
+        """`diagnosis`: 플래너의 2필드(`question_analysis`·`gaps`) — 무엇이 부족한지가 패치 방향이다.
+        `cause_type`: Python 이 정한 원인 유형(`geo_index`/`content_gap`) — 프롬프트와 GEO 기법 후보를 가른다.
         `editable_pages`·`files`·`own_pages`: 고를 수 있는 후보 파일과 그 현재 내용·구조(에디터가 1개를 고른다).
         `target`: 공략 카테고리·질문(선정 이유·`target_question`). 패치가 그 질문에 직접 답하게 한다.
         `previous_cycle`: 직전 배포 사이클의 효과(`effect`·`applied_techniques`) — 효과 없던 기법을 후보에서 뺀다.
         """
-        name, prompt = MODES[diagnosis.cause_type]
+        name, prompt = MODES[cause_type]
         allowed = [norm_path(f) for f in editable_pages]
         payload: dict = {
-            "diagnosis": diagnosis.model_dump(),
+            "diagnosis": {"cause_type": cause_type, **diagnosis.model_dump()},
             "target": target or {},
             "editable_pages": allowed,
             "files": {f: files.get(f, "") for f in allowed if f in files},
@@ -73,7 +74,7 @@ class EditorAgent(BaseAgent):
             "edit_rules": edit_rules,
             "current_kst_time": datetime.now(_KST).strftime("%Y-%m-%d %H:%M KST"),
         }
-        candidates = select_candidate_techniques(diagnosis.cause_type, (target or {}).get("intent"), previous_cycle)
+        candidates = select_candidate_techniques(cause_type, (target or {}).get("intent"), previous_cycle)
         if candidates:  # Python 사전 필터링 결과 — 에디터는 이 목록 안에서만 고른다
             payload["candidate_techniques"] = candidates
         if competitor_page:

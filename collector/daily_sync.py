@@ -208,10 +208,12 @@ def onboarding_context(config_dir: Path, data_dir: Path) -> dict:
         last = (t.get("attempts") or [{}])[-1]
         dt = datetime.strptime(tr.stem[6:], "%Y%m%d_%H%M%S")
         wk = dt.strftime("%Y-W%W")
-        # 4단계 이후 기록은 planner 자체가 진단(cause_type·goal)이고, 이전 기록은 planner.plan·plan 에 목표가 있다
+        # 4단계 이후 기록은 planner 자체가 분석(cause_type·question_analysis·gaps)이고, 이전 기록은 planner.plan·plan 에 목표가 있다
+        # (2필드 플래너 이후 목표 문장은 Step 0 이 만든 target.goal 에 있다 — 대시보드 주차별 목표로 그대로 쓴다)
         planner = t.get("planner") or {}
         targets = ((planner.get("plan") or t.get("plan") or {}).get("priority_targets")
-                   or ([{"goal": planner["goal"]}] if planner.get("goal") else []))
+                   or ([{"goal": planner["goal"]}] if planner.get("goal") else [])
+                   or ([{"goal": (t.get("target") or {})["goal"]}] if (t.get("target") or {}).get("goal") else []))
         patches = last.get("patches", {}).get("patches", [])
         stamp = tr.stem[6:]
         parts = tr.parts
