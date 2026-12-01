@@ -7,9 +7,10 @@
    온보딩 감사(`audit_findings`)만으로 이번 주 공략 **카테고리 1개**와 그 안에서 **가장 약한 질문 1개**를
    고른다. LLM 을 쓰지 않아 재현 가능하고 "왜 이 카테고리인가"가 근거 문장으로 남는다.
 1) `PlannerAgent`: 예전의 진단 LLM 호출과 오케스트레이터 플래닝을 **한 번의 호출**로 합쳤다.
-   입력은 6종(성적표 · 공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 · 수정 가능 파일·팩트·감사)뿐이고,
+   입력은 5종(공략 대상 · 1등 경쟁 페이지 1건 · 우리 페이지 · 지난 사이클 · 수정 가능 파일·팩트·감사)뿐이고,
    출력은 원인(`cause_type`·`diagnosis_summary`)과 수정 목표(`priority_targets` 1개: 파일·목표·허용 팩트·담당
-   `html`/`content`)다.
+   `html`/`content`)다. 성적표(`summary`)는 0단계 선정과 보고서 `## 1. 현재 성적표`에만 쓰고 LLM 에는 넘기지 않는다
+   — 공략 대상(`target`)이 그 카테고리·질문의 `n`·인용률·추천률을 이미 담고 있어 중복이다.
 """
 from __future__ import annotations
 
@@ -159,18 +160,19 @@ class PlannerAgent(BaseAgent):
     prompt_file = "planner.md"
     schema = PlannerResult
 
-    def run(self, *, summary: list[dict], target: dict, competitor_page: dict | None = None,
+    def run(self, *, target: dict, competitor_page: dict | None = None,
             own_pages: list[dict] | None = None, previous_cycle: dict | None = None,
             site_profile: dict | None = None, brand_facts: dict | None = None,
             audit_findings: list[dict] | None = None) -> PlannerResult:
-        """6종 입력만 넘긴다(성적표·공략 대상·1등 경쟁 페이지 1건·우리 페이지·지난 사이클·수정 가능 파일·팩트·감사).
+        """5종 입력만 넘긴다(공략 대상·1등 경쟁 페이지 1건·우리 페이지·지난 사이클·수정 가능 파일·팩트·감사).
 
+        성적표(`summary`)는 넘기지 않는다 — `target` 이 그 카테고리·질문의 지표를 이미 담고 있고, 성적표 전량은
+        중복 입력이라 토큰만 늘린다(보고서 `## 1. 현재 성적표` 는 파이프라인이 `result["scorecard"]` 로 그린다).
         반환값은 코드로 다시 검증한다 — 수정 가능한 파일 1개만 남기고, `conflict: true` 팩트는 허용 목록에서 뺀다.
         """
         profile = site_profile or {}
         facts = list((brand_facts or {}).get("facts", []))
         payload = {
-            "summary": summary,
             "target": target,
             "competitor_page": competitor_page or {},
             "own_pages": own_pages or [],

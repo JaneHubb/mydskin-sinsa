@@ -416,9 +416,7 @@ def test_claude_code_llm(monkeypatch):
 
     target = {"keyword": "k", "category": "c", "citation_rate": 0.0, "recommendation_rate": 0.0,
               "n": 3, "rationale": "인용률 0.0%로 가장 낮음", "goal": "g"}
-    planned = PlannerAgent(llm).run(summary=[{"keyword": "k", "category": "c", "n": 3, "citation_rate": 0.0,
-                                             "recommendation_rate": 0.0}],
-                                    target=target, site_profile=PROFILE, brand_facts=FACTS)
+    planned = PlannerAgent(llm).run(target=target, site_profile=PROFILE, brand_facts=FACTS)
     assert planned.plan.priority_targets[0].file == "index.html" and planned.diagnosis.cause_type == "geo_index"
     decision, patched = VerifierAgent(llm).review({"index.html": INDEX},
                                                   PatchSet.model_validate(_patch("진료시간 평일 10:00 - 19:00")),
@@ -2012,12 +2010,13 @@ def test_only_selected_category_page_is_read_and_no_web_search_for_html(tmp_path
     assert r["competitor_page"]["url"] == PRICING_URL and r["competitor_page"]["label"] == "re2o / 가격·비용"
     assert not any(u in fetched for u in (SIDE_EFFECT_URL, INFO_URL))
 
-    # 플래너: 6종 입력 — 성적표·공략 카테고리·1등 페이지 1건·우리 페이지·지난 사이클·수정 가능 파일·팩트·감사
+    # 플래너: 5종 입력 — 공략 카테고리(지표 포함)·1등 페이지 1건·우리 페이지·지난 사이클·수정 가능 파일·팩트·감사
     plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
-    assert set(plan_call) == {"summary", "target", "competitor_page", "own_pages", "previous_cycle",
+    assert set(plan_call) == {"target", "competitor_page", "own_pages", "previous_cycle",
                               "editable_pages", "brand_facts", "audit_findings"}
+    assert "summary" not in plan_call          # 성적표 전량은 중복 입력이라 LLM에 넘기지 않는다
     assert plan_call["target"]["category"] == "가격·비용"
-    assert plan_call["summary"] == WEEKLY_SUMMARY
+    assert (plan_call["target"]["n"], plan_call["target"]["citation_rate"]) == (8, 0.0)  # 지표는 target에만
     page = plan_call["competitor_page"]
     assert page["url"] == PRICING_URL and "부위와 횟수에 따라 상담 후 안내" in page["text"]   # 본문 30,000자까지
     assert [h["text"] for h in page["headings"]][:2] == ["리투오(Re2O) 가격 안내", "리투오 가격은 얼마인가요?"]
@@ -2032,6 +2031,20 @@ def test_only_selected_category_page_is_read_and_no_web_search_for_html(tmp_path
     # html 모드뿐이면 웹 서처(외부 근거 검색)는 건너뛴다 — 시간·구독 사용량 절약
     assert r["web_search_skipped"] is True and llm.calls_for("web_searcher") == [] and r["evidence"] == []
     assert "html 모드 전용 → 웹 검색 생략" in capsys.readouterr().out
+
+
+def test_planner_prompt_lists_five_inputs_without_scorecard():
+    """planner.md 입력은 5종이고 성적표(`summary`)는 빠졌으며, 원인 진단은 질문→경쟁 페이지→격차 3단계다."""
+    text = (ROOT / "agents" / "prompts" / "planner.md").read_text(encoding="utf-8")
+    head = text.split("## 작업")[0]
+    assert "## 입력 (이 5종만 본다)" in head and "`summary`" not in head
+    numbered = [ln for ln in head.splitlines() if ln[:2] in {"1)", "2)", "3)", "4)", "5)", "6)"}]
+    assert [ln.split("`")[1] for ln in numbered] == ["target", "competitor_page", "own_pages",
+                                                      "previous_cycle", "editable_pages"]
+    diag = text.split("### 1. 원인 진단")[1].split("### 2.")[0]
+    assert "1) **질문이 묻는 핵심 정보 파악**" in diag
+    assert "2) **경쟁 페이지의 충족 방식 확인**" in diag
+    assert "3) **우리 페이지 격차 진단**" in diag and "`diagnosis_summary`" in diag and "`cause_type`" in diag
 
 
 def test_weekly_report_has_four_agent_sections_and_gate_feedback(tmp_path):
@@ -2055,6 +2068,10 @@ def test_weekly_report_has_four_agent_sections_and_gate_feedback(tmp_path):
     assert "| 키워드 | 카테고리 | 테스트 횟수 | 인용률 | 추천률 | 이번 주 |" in md
     assert "| re2o | 가격·비용 | 8 | 0.0% | 0.0% | ▶ 공략 |" in md
     assert "| re2o | 정보 탐색 | 2 | 50.0% | 50.0% |  |" in md
+    # 성적표는 플래너 입력에서 빠졌지만 보고서 1)에는 전 행이 그대로 실린다
+    plan_call = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
+    assert "summary" not in plan_call
+    assert all(f"| {s['keyword']} | {s['category']} | {s['n']} |" in md for s in WEEKLY_SUMMARY)
     # 2-1) 플래너 — 원인 진단·수정 목표
     assert "### 2-1. 플래너 (원인 진단 · 수정 목표)" in md and "**공략 카테고리**: `re2o / 가격·비용`" in md
     assert "**이유**:" in md and "테스트 8회" in md

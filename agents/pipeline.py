@@ -708,7 +708,7 @@ class GeoPipeline:
         print("[3/6] 플래너 — 원인 진단·수정 목표 작성 중...", flush=True)
         own_pages = own_page_structures(self.repo, profile)
         planned: PlannerResult = self.planner.run(
-            summary=summary, target=target, competitor_page=page, own_pages=own_pages or None,
+            target=target, competitor_page=page, own_pages=own_pages or None,
             previous_cycle=previous, site_profile=profile, brand_facts=facts, audit_findings=audit_findings)
         plan = planned.plan
         if not plan.priority_targets:
