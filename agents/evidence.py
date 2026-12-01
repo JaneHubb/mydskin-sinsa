@@ -17,6 +17,8 @@ class EvidenceResearchAgent(BaseAgent):
     name = "evidence_research"
     prompt_file = "evidence_research.md"
     schema = EvidenceSet
+    # 공식 채널 4곳·논문·cited_pages 를 실제로 열어 확인해야 한다(검색 요약만으로 쓰지 않는다).
+    tools = ["WebSearch", "WebFetch"]
 
     def run(
         self,

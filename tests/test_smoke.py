@@ -468,6 +468,42 @@ def test_claude_code_llm(monkeypatch):
         AnthropicLLM.complete(object(), agent="q", system="s", messages=[], schema=Plan, tools=["WebSearch"])
 
 
+# ---------------- 근거 리서치 에이전트: 웹 검색·열기 도구 ----------------
+def test_evidence_research_agent_opens_web_tools():
+    """EvidenceResearchAgent 가 `--tools ""` 로 되돌아가지 않도록 WebSearch·WebFetch 를 실제로 연다."""
+    from agents.evidence import EvidenceResearchAgent
+    from agents.llm import ClaudeCodeLLM
+
+    plan = Plan.model_validate({"priority_targets": [
+        {"file": "re2o.html", "goal": "공식 채널·논문 근거로 시술 안내 보강", "allowed_fact_ids": [],
+         "strategy_type": "content"}]})
+    llm = MockLLM({"evidence_research": {"evidences": [{
+        "fact_id": "E001", "type": "treatment", "key": "official_youtube", "value": "리투오 시술 설명 영상",
+        "source": "https://www.youtube.com/@Re2OBBA", "source_quote": "리투오 시술 과정을 설명합니다",
+        "source_kind": "official_youtube"}]}})
+    out = EvidenceResearchAgent(llm).run(plan, [], "마이디피부과 신사점",
+                                           cited_pages=[{"url": "https://pubmed.ncbi.nlm.nih.gov/12345/"}])
+    assert out[0]["fact_id"] == "E001" and out[0]["source_kind"] == "official_youtube"
+
+    call = llm.calls_for("evidence_research")[0]
+    assert call["tools"] == ["WebSearch", "WebFetch"]  # llm.complete(tools=...) 로 그대로 전달
+    assert json.loads(call["messages"][0]["content"])["cited_pages"][0]["url"].endswith("/12345/")
+
+    # 실제 CLI 명령에도 두 도구가 열리고(비대화 모드 승인 없이) 스트림 집계 경로를 쓴다
+    cmd = ClaudeCodeLLM().build_command(call["system"], EvidenceResearchAgent.tools)
+    assert cmd[cmd.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert cmd[cmd.index("--allowedTools") + 1] == "WebSearch,WebFetch"
+    assert "stream-json" in cmd
+
+    # 프롬프트가 '검색만'이 아니라 '열어서 확인'과 공식 채널 4곳·논문·cited_pages 를 지시한다
+    system = call["system"]
+    for needle in ("WebSearch", "WebFetch", "blog.naver.com/mydskin", "m.blog.naver.com",
+                   "youtube.com/@Re2OBBA", "threads.com/@wilbedoc", "instagram.com/wilbedoc",
+                   "pubmed.ncbi.nlm.nih.gov", "cited_pages", "source_quote"):
+        assert needle in system, needle
+    assert "추측" in system and "열지 못한 URL" in system  # 확인 못 한 출처는 넣지 않는다
+
+
 # ---------------- 정규화 · 보호 매칭 · 정본 확정 ----------------
 def test_normalize_and_protection():
     from agents.normalize import canon, compatible
@@ -1434,7 +1470,10 @@ def test_experiment_browser_vs_codex(tmp_path):
 
     from collector.experiment import CodexRunner, pick_questions, run_experiment
 
-    qsets = json.loads((ROOT / "config" / "sites" / "re2omyd" / "queries.json").read_text(encoding="utf-8"))
+    # 운영 queries.json 은 매달 다시 생성되므로(12월 초기화로 빈 목록일 수 있음) 테스트는 자체 질문 세트를 쓴다.
+    qsets = [{"brand": "마이디피부과 신사점", "keyword": "re2o", "categories": [
+        {"name": name, "queries": [{"main": f"{name} 질문 {i}", "followups": []} for i in range(n)]}
+        for name, n in (("정보 탐색", 2), ("비교·선택", 2), ("가격·비용", 1), ("부작용·주의사항", 2), ("병원 추천", 3))]}]
     plan = pick_questions(qsets, "re2o", max_queries=3)
     assert len(plan) == 3 and len({q["category"] for q in plan}) == 3  # 카테고리 번갈아 선택
     assert len(pick_questions(qsets, "re2o")) == 10
@@ -1494,6 +1533,26 @@ def test_experiment_browser_vs_codex(tmp_path):
     for f in ("summary.md", "summary.json", "results.csv"):
         assert (tmp_path / "ex" / f).exists()
     assert "codex" in (tmp_path / "ex" / "summary.md").read_text(encoding="utf-8")
+
+
+def test_pick_unit_reports_reset_queries():
+    """카테고리만 남기고 질문을 비운 초기화 상태에서 collect 가 ZeroDivisionError 대신 안내를 낸다."""
+    from collector.gpt_runner import QueriesMissing, pick_unit
+
+    now = datetime(2026, 12, 1, 13, 0, tzinfo=KST)
+    reset = [{"brand": "마이디피부과 신사점", "keyword": "re2o",
+              "categories": [{"name": n, "queries": []} for n in ("정보 탐색", "병원 추천")]}]
+    with pytest.raises(QueriesMissing, match="discover"):
+        pick_unit(reset, now)
+    with pytest.raises(QueriesMissing, match="discover"):
+        pick_unit([{"brand": "b", "keyword": "re2o", "categories": []}], now)
+
+    # 일부 카테고리만 비어 있어도 질문이 있는 카테고리에서만 고른다
+    partial = [{"brand": "b", "keyword": "re2o", "categories": [
+        {"name": "가격·비용", "queries": []},
+        {"name": "병원 추천", "queries": [{"main": "리투오 잘하는 피부과 추천해 줘", "followups": []}]}]}]
+    picked = {pick_unit(partial, datetime(2026, 12, 1, h, 0, tzinfo=KST))["category"] for h in range(6)}
+    assert picked == {"병원 추천"}
 
 
 # ---------------- 월간 질문 갱신: 후속 질문 빈도 · 2달 규칙 · 출처 리포트 ----------------
