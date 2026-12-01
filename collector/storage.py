@@ -373,16 +373,33 @@ def question_stats(conn, since: str | None = None) -> list[dict]:
     """(keyword, category) 안 **질문별** 성적 — 주간 진단이 '가장 약한 질문' 하나를 정조준하게 하는 입력.
 
     단위는 `summarize`와 같은 대화 세션이다. 각 항목: keyword, category, question, n,
-    citation_rate, recommendation_rate. 정렬: keyword → category → question(수치 없이 재현 가능).
+    citation_rate, recommendation_rate, followups. 정렬: keyword → category → question(수치 없이 재현 가능).
+
+    `followups` 는 그 첫 질문 뒤에 **실제로 이어 물은** 후속 질문(최대 2개)이다. 질문 목록(`queries.json`)은
+    매달 바뀌지만 성적은 지난 대화로 쌓이므로, 진단이 볼 질문 묶음은 목록이 아니라 수집 기록에서 가져온다.
+    대화마다 후속 질문이 다르면 가장 자주 쓰인 조합을, 횟수가 같으면 가장 최근 조합을 쓴다.
     """
     rows = _rows(conn, since)
+    asked: dict[str, list[str]] = {}  # run_id → 그 대화의 후속 질문(물은 순서)
+    for r in sorted(rows, key=lambda r: (r["ts"], r["turn_index"])):
+        if r.get("is_followup") and str(r.get("question") or "").strip():
+            asked.setdefault(r["run_id"], []).append(str(r["question"]).strip())
     out = []
     for (kw, cat, q), ss in _group(sessions(rows), lambda s: (s["keyword"], s["category"], s["question"])).items():
         if not (q or "").strip():
             continue
         r = _rates(ss)
+        combos: dict[tuple, list] = {}  # 후속 질문 조합 → [쓰인 횟수, 마지막으로 쓰인 시각]
+        for s in ss:
+            combo = tuple(asked.get(s["run_id"], [])[:2])
+            if combo:
+                seen = combos.setdefault(combo, [0, ""])
+                seen[0] += 1
+                seen[1] = max(seen[1], str(s.get("ts") or ""))
+        best = max(combos, key=lambda c: (combos[c][0], combos[c][1], c)) if combos else ()
         out.append({"keyword": kw, "category": cat, "question": q, "n": r["n"],
-                    "citation_rate": r["citation_rate"], "recommendation_rate": r["recommendation_rate"]})
+                    "citation_rate": r["citation_rate"], "recommendation_rate": r["recommendation_rate"],
+                    "followups": list(best)})
     return sorted(out, key=lambda s: (s["keyword"], s["category"], s["question"]))
 
 
