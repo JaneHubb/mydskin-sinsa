@@ -3,7 +3,7 @@
 - collect : 매시 정각. 단 weekly 가 도는 '수요일 03시(KST)' 1슬롯은 비운다.
 - weekly  : 수요일 03:00 KST (승인 전 --dry-run)
 - daily   : 매일 23:30 KST
-- discover: 매월 1일 04:15 KST (월간 질문 리스트 재생성). 매시 collect(분 0)와 겹치지 않게 분 15.
+- discover: 매월 1일 07:30 KST (월간 질문 갱신. 아침에 결과를 바로 확인할 수 있는 시각)
 사용: python3 scripts/cron_schedule.py <프로젝트 절대경로> [--weekly-live]
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
 
-DISCOVER_KST = (4, 15)  # 매월 1일 04:15 KST
+DISCOVER_KST = (7, 30)  # 매월 1일 07:30 KST
 
 
 def _local(dow_mon0: int, hour: int, minute: int) -> tuple[int, int, int]:
@@ -26,8 +26,8 @@ def _local(dow_mon0: int, hour: int, minute: int) -> tuple[int, int, int]:
 def _monthly(hour: int, minute: int) -> tuple[int, int, int, int]:
     """KST 매월 1일 (시, 분) → 서버 로컬 (일, 시, 분, 실제 KST 시).
 
-    서버가 KST보다 뒤(예: UTC)면 KST 04:15 는 현지 '지난달 말일'이라 cron 일(day) 필드로 표현할 수 없다
-    (31일이 없는 달은 아예 건너뛴다). 그때는 그날(1일) 안에서 가장 가까운 시각으로 옮긴다(UTC면 현지 00:15).
+    서버가 KST보다 뒤(예: UTC)면 KST 07:30 은 현지 '지난달 말일 22:30'이라 cron 일(day) 필드로 표현할 수 없다
+    (31일이 없는 달은 아예 건너뛴다). 그때는 그날(1일) 안에서 가장 가까운 시각으로 옮긴다(UTC면 현지 00:00 → KST 09:00).
     """
     base = datetime(2026, 12, 1, tzinfo=KST)
     for kst_h in sorted(range(24), key=lambda h: (abs(h - hour), h)):
@@ -51,7 +51,7 @@ def _ranges(nums: list[int]) -> str:
 def lines(root: str, weekly_live: bool = False) -> list[str]:
     w_dow, w_h, w_m = _local(2, 3, 0)      # 수요일 03:00 KST
     _, d_h, d_m = _local(0, 23, 30)        # 매일 23:30 KST
-    m_d, m_h, m_min, m_kst_h = _monthly(*DISCOVER_KST)   # 매월 1일 04:15 KST
+    m_d, m_h, m_min, m_kst_h = _monthly(*DISCOVER_KST)   # 매월 1일 07:30 KST
     other_days = _ranges([d for d in range(7) if d != w_dow])
     other_hours = _ranges([h for h in range(24) if h != w_h])
     run = f"{root}/scripts/cron_run.sh"

@@ -179,6 +179,51 @@ def cited_urls_by_segment(rows: list[dict], brand_domains: list[str] | None = No
             for seg, items in agg.items()}
 
 
+def top_suggested_followups(conn, since: str | None = None, keyword: str | None = None,
+                            limit: int = 20) -> list[dict]:
+    """수집 구간의 ChatGPT 후속 질문 제안(suggested_followups) 빈도 상위 목록.
+
+    월간 질문 탐색(discover)이 "사람들이 실제로 이어서 묻는 질문"을 입력으로 받기 위한 집계다.
+    DB·테이블이 아직 없으면(첫 달 수집 전) 예외 대신 빈 목록을 돌려준다.
+    각 항목: question, count(등장 턴 수), sessions(등장 대화 세션 수), keyword, category(가장 많이 나온 구간).
+    """
+    q = "SELECT run_id, keyword, category, suggested_followups FROM results"
+    args: tuple = ()
+    if since:
+        q, args = q + " WHERE ts >= ?", (since,)
+    try:
+        rows = list(conn.execute(q, args))
+    except sqlite3.Error:
+        return []  # geo.db 가 없거나 스키마가 아직 없다 → 후속 질문 입력 없이 진행
+    text_count: Counter = Counter()
+    sessions: dict[str, set] = {}
+    segments: dict[str, Counter] = {}
+    for r in rows:
+        if keyword and str(r["keyword"] or "").casefold() != keyword.casefold():
+            continue
+        try:
+            items = json.loads(r["suggested_followups"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(items, list):
+            continue
+        seg = f"{r['keyword'] or ''} / {r['category'] or ''}".strip(" /")
+        for it in items:
+            text = re.sub(r"\s+", " ", str(it or "")).strip()
+            if not text:
+                continue
+            text_count[text] += 1
+            sessions.setdefault(text, set()).add(r["run_id"])
+            segments.setdefault(text, Counter())[seg] += 1
+    out = []
+    for text in sorted(text_count, key=lambda t: (-text_count[t], -len(sessions[t]), t))[:limit]:
+        seg = segments[text].most_common(1)[0][0] if segments.get(text) else ""
+        kw, _, cat = seg.partition(" / ")
+        out.append({"question": text, "count": text_count[text], "sessions": len(sessions[text]),
+                    "keyword": kw, "category": cat})
+    return out
+
+
 def summarize(conn, since: str | None = None,
               brand_domains: list[str] | None = None) -> tuple[list[dict], list[dict]]:
     """(keyword, category)별 세션 단위 지표와 경쟁사 노출 패턴. DiagnosisAgent 입력(대시보드와 같은 기준).

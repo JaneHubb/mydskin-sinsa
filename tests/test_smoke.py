@@ -212,8 +212,9 @@ def test_end_to_end(env):
             {"type": "hours", "key": "friday", "value": "10:00 - 20:00", "source": "https://re2omyd.com", "source_quote": "금요일 10:00 - 20:00"},
             {"type": "doctor", "key": "career", "value": "서울대 졸업", "source": BASE, "source_quote": "원장 서울대 졸업"},  # 환각 → 제외돼야 함
         ]},
-        "query_discovery": {"brand": "x", "keyword": "x", "categories": [{"name": "비교·추천", "queries": [
-            {"main": "신사동 리쥬란 잘하는 피부과 추천해줘", "followups": ["진료시간은?", "리주비놀은 어때?", "세 번째(잘려야 함)"]}]}]},
+        "query_discovery": {"categories": [{"name": "비교·추천", "queries": [
+            {"main": "신사동 리쥬란 잘하는 피부과 추천해줘", "followups": ["진료시간은?", "리주비놀은 어때?", "세 번째(잘려야 함)"]}]}],
+            "checked_sources": [], "changes": [], "observed_topics": []},
         "diagnosis": {"weaknesses": [
             {"keyword": "리주비놀", "category": "비교·추천", "citation_rate": 0.99, "recommendation_rate": 0.99, "mention_rate": 0.99,
              "cause_type": "content_gap", "competitor_gap_summary": "경쟁사는 진료시간을 텍스트로 제공"},
@@ -432,10 +433,12 @@ def test_claude_code_llm(monkeypatch):
 
     runs_before_discover = list(runs)
     runs.clear()
-    replies[:] = [json.dumps({"brand": "", "keyword": "re2o", "categories": [
-        {"name": "정보 탐색", "queries": [{"main": "리투오가 뭐야?", "followups": ["방금 말한 곳들 중 어디가 나아?"]}]}]})]
+    replies[:] = [json.dumps({"categories": [
+        {"name": "정보 탐색", "queries": [{"main": "리투오가 뭐야?", "followups": ["방금 말한 곳들 중 어디가 나아?"], "existing_ref": ""}]}],
+        "checked_sources": [{"url": "https://blog.naver.com/x/1", "site_name": "네이버 블로그", "summary": "리투오 후기"}],
+        "changes": [], "observed_topics": [{"topic": "리투오 원리", "category": "정보 탐색", "seen_in": ["web_trend"], "momentum": "steady"}]})]
     qs = QueryDiscoveryAgent(llm).run("마이디피부과 신사점", "re2o", "업종: 피부과 | 시술 키워드: Re2O")
-    assert qs.brand == "마이디피부과 신사점"
+    assert qs.categories[0].queries[0].main == "리투오가 뭐야?" and qs.checked_sources[0].site_name == "네이버 블로그"
     dcmd, dkw = runs[0]
     assert dcmd[dcmd.index("--tools") + 1] == "WebSearch" and dcmd[dcmd.index("--allowedTools") + 1] == "WebSearch"
     assert "마이디" not in dkw["input"] and "웹 검색" in dcmd[dcmd.index("--system-prompt") + 1]
@@ -726,15 +729,17 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     cfg = tmp_path / "sinsa"
     cfg.mkdir()
     (cfg / "queries.json").write_text(json.dumps([{"brand": "리주비놀", "keyword": "리주비놀", "categories": []}]), encoding="utf-8")
-    llm = MockLLM({"query_discovery": {"brand": "x", "keyword": "x", "categories": [
-        {"name": "비교·추천", "queries": [{"main": "신사역 스킨보톡스 잘하는 곳?", "followups": ["가격은?"]}]}]}})
+    llm = MockLLM({"query_discovery": {"categories": [
+        {"name": "비교·추천", "queries": [{"main": "신사역 스킨보톡스 잘하는 곳?", "followups": ["가격은?"]}]}],
+        "checked_sources": [], "changes": [], "observed_topics": []}})
     ctx = T.keyword("스킨보톡스")["discover_context"]
     GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None).discover_queries(
         ["스킨보톡스"], brand=sinsa["brand"], site_summary=ctx)
     saved = json.loads((cfg / "queries.json").read_text(encoding="utf-8"))
     assert [(q["brand"], q["keyword"]) for q in saved] == [("마이디피부과 신사점", "스킨보톡스")]  # 브랜드는 저장 시에만
     payload = json.loads(llm.calls[0]["messages"][0]["content"])
-    assert set(payload) == {"keyword", "site_summary", "as_of"} and payload["site_summary"] == ctx  # 브랜드명 미전달
+    assert set(payload) == {"keyword", "site_summary", "as_of", "existing_categories", "history",
+                            "suggested_followups_top"} and payload["site_summary"] == ctx  # 브랜드명 미전달
     assert not any(a in json.dumps(payload, ensure_ascii=False) for a in ("마이디", "MYD", "안봉균"))
     assert llm.calls[0]["tools"] == ["WebSearch"]
 
@@ -812,8 +817,8 @@ def test_weekly_window_tolerates_missing_days(tmp_path):
 
 
 @pytest.mark.parametrize("tz, weekly, skip, daily, monthly", [
-    ("Asia/Seoul", "0 3 * * 3", "0 0-2,4-23 * * 3", "30 23 * * *", "15 4 1 * *"),
-    ("UTC", "0 18 * * 2", "0 0-17,19-23 * * 2", "30 14 * * *", "15 0 1 * *"),   # KST 수 03:00 = UTC 화 18:00 / KST 1일 04:15 = UTC 전달 말일 → 1일 00:15 보정
+    ("Asia/Seoul", "0 3 * * 3", "0 0-2,4-23 * * 3", "30 23 * * *", "30 7 1 * *"),
+    ("UTC", "0 18 * * 2", "0 0-17,19-23 * * 2", "30 14 * * *", "30 0 1 * *"),   # KST 수 03:00 = UTC 화 18:00 / KST 1일 07:30 = UTC 전달 말일 → 1일 00:30 보정
 ])
 def test_cron_schedule_kst_conversion(tz, weekly, skip, daily, monthly):
     import os
@@ -826,10 +831,10 @@ def test_cron_schedule_kst_conversion(tz, weekly, skip, daily, monthly):
     assert f"{weekly}  /srv/geo/scripts/cron_run.sh weekly --target re2omyd --dry-run" in jobs
     assert f"{skip}  /srv/geo/scripts/cron_run.sh collect" in jobs  # weekly 시각 1슬롯만 collect 제외
     assert f"{daily}  /srv/geo/scripts/cron_run.sh daily" in jobs
-    # 월간 discover: 매월 1일, collect 정각(분 0)과 겹치지 않게 분 15
+    # 월간 discover: 매월 1일 07:30 KST, collect 정각(분 0)과 겹치지 않음
     discover = [l for l in jobs if l.endswith(" discover")]
     assert discover == [f"{monthly}  /srv/geo/scripts/cron_run.sh discover"]
-    assert discover[0].split()[0] == "15" and discover[0].split()[2] == "1"  # 분 15 · 매월 1일
+    assert discover[0].split()[0] == "30" and discover[0].split()[2] == "1"  # 분 30 · 매월 1일
     # 일주일 168시간 중 collect 는 정확히 167번
     hours = 0
     for l in jobs:
@@ -853,16 +858,19 @@ def test_discover_backs_up_queries_before_overwrite(tmp_path):
     old = [{"brand": "마이디피부과 신사점", "keyword": "re2o",
             "categories": [{"name": "지난달 카테고리", "queries": [{"main": "지난달 질문", "followups": []}]}]}]
     path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
-    llm = MockLLM({"query_discovery": {"brand": "x", "keyword": "x", "categories": [
-        {"name": "비교·추천", "queries": [{"main": "이번달 질문", "followups": ["가격은?"]}]}]}})
+    llm = MockLLM({"query_discovery": {"categories": [
+        {"name": "지난달 카테고리", "queries": [{"main": "이번달 질문", "followups": ["가격은?"]}]}],
+        "checked_sources": [], "changes": [],
+        "observed_topics": [{"topic": "이번달 질문", "momentum": "surging", "seen_in": ["web_trend"]}]}})
     pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None)
     pipe.discover_queries(["re2o"], brand="마이디피부과 신사점")
 
     backups = sorted((cfg / "backups").glob("queries_*.json"))
     assert len(backups) == 1 and backups[0].name == f"queries_{datetime.now(KST):%Y%m%d}.json"
-    assert json.loads(backups[0].read_text(encoding="utf-8")) == old  # 덮어쓰기 전 내용 그대로
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == old  # 덮어쓰기 전 내용 그로
     assert pipe.last_queries_backup == backups[0]
-    assert json.loads(path.read_text(encoding="utf-8"))[0]["categories"][0]["queries"][0]["main"] == "이번달 질문"
+    saved = json.loads(path.read_text(encoding="utf-8"))[0]["categories"][0]["queries"]
+    assert [q["main"] for q in saved] == ["지난달 질문", "이번달 질문"]  # 기존 유지 + 급상승 추가
 
     # 같은 날 다시 돌려도 그날 첫 백업(이번 재생성 전 상태)은 덮어쓰지 않는다
     pipe.discover_queries(["re2o"], brand="마이디피부과 신사점")
@@ -1402,3 +1410,226 @@ def test_experiment_browser_vs_codex(tmp_path):
     for f in ("summary.md", "summary.json", "results.csv"):
         assert (tmp_path / "ex" / f).exists()
     assert "codex" in (tmp_path / "ex" / "summary.md").read_text(encoding="utf-8")
+
+
+# ---------------- 월간 질문 갱신: 후속 질문 빈도 · 2달 규칙 · 출처 리포트 ----------------
+def test_top_suggested_followups(tmp_path):
+    """geo.db 의 최근 30일 후속 질문 제안을 빈도순으로 집계하고, DB가 없으면 빈 목록을 돌려준다."""
+    import sqlite3
+
+    from collector.storage import top_suggested_followups
+
+    assert top_suggested_followups(sqlite3.connect(tmp_path / "none.db"), None) == []  # 테이블 없는 DB → []
+    conn = storage.connect(tmp_path / "geo.db")
+    assert top_suggested_followups(conn, "2026-11-01T00:00:00+09:00") == []          # 수집 전 → []
+    storage.insert_rows(conn, [
+        _row("r1", 0, "2026-11-18T10:00:00+09:00", cat="가격·비용", suggested_followups=["가격은 얼마야?", "부작용은?"]),
+        _row("r1", 1, "2026-11-18T10:00:00+09:00", cat="가격·비용", suggested_followups=["가격은  얼마야?"]),  # 공백 정규화
+        _row("r2", 0, "2026-11-19T10:00:00+09:00", cat="가격·비용", suggested_followups=["가격은 얼마야?"]),
+        _row("r3", 0, "2026-10-01T10:00:00+09:00", kw="스킨보톡스", suggested_followups=["맞으면 아파?"]),  # 구간 밖
+    ])
+    top = top_suggested_followups(conn, "2026-11-01T00:00:00+09:00", keyword="re2o")
+    assert top[0] == {"question": "가격은 얼마야?", "count": 3, "sessions": 2, "keyword": "re2o", "category": "가격·비용"}
+    assert [t["question"] for t in top] == ["가격은 얼마야?", "부작용은?"]  # 구간 밖·다른 키워드 제외
+    assert len(top_suggested_followups(conn, None, limit=1)) == 1
+
+
+def test_query_tracking_rules():
+    """추가·제거 규칙을 결정적으로 고정한다(LLM 없이 판정)."""
+    from agents import query_tracking as qt
+
+    assert qt.prev_month("2026-01") == "2025-12" and qt.month_str(datetime(2026, 12, 1, tzinfo=KST)) == "2026-12"
+    assert qt.consecutive_months(["2026-10", "2026-11", "2026-12"], "2026-12") == 2
+    assert qt.consecutive_months(["2026-11"], "2026-12") == 0  # 지난달만 있음 → 연속 아님
+
+    # 같은 달에 두 번 돌려도 연속 누락은 한 달치만 센다
+    assert qt.missing_streak({"months_missing_in_trends": 1, "last_checked_month": "2026-12"}, "2026-12") == 1
+    assert qt.missing_streak({"months_missing_in_trends": 1, "last_checked_month": "2026-11"}, "2026-12") == 2
+    assert qt.missing_streak(None, "2026-12") == 1
+
+    # 추가 3조건: 급상승 / 2개월 연속 / 후속 질문 5회. 어느 것도 아니면 넣지 않는다.
+    q = "리투오 맞은 뒤 운동은 언제부터 가능해?"
+    assert qt.add_reason(q, observed=[{"topic": "리투오 운동 시점", "momentum": "steady"}], hist={}, suggested=[], month="2026-12") is None
+    hist = {"topics": {qt.norm_text("리투오 운동 시점"): {"topic": "리투오 운동 시점", "months_seen": ["2026-11"]}}}
+    assert "2개월 연속" in qt.add_reason(q, observed=[{"topic": "리투오 운동 시점", "momentum": "steady"}], hist=hist,
+                                        suggested=[], month="2026-12")
+    assert "급상승" in qt.add_reason(q, observed=[{"topic": "리투오 운동 시점", "momentum": "surging"}], hist={},
+                                    suggested=[], month="2026-12")
+    assert "후속 질문" in qt.add_reason(q, observed=[], hist={}, suggested=[{"question": "운동은 언제부터 가능해?", "count": 6}], month="2026-12")
+    assert qt.add_reason(q, observed=[], hist={}, suggested=[{"question": "운동은 언제부터 가능해?", "count": 4}], month="2026-12") is None
+
+    # 제거는 2개월 연속 소멸만
+    assert qt.remove_reason({"months_missing_in_trends": 0, "last_checked_month": "2026-11"}, month="2026-12") is None
+    assert "2개월 연속" in qt.remove_reason({"months_missing_in_trends": 1, "last_checked_month": "2026-11"}, month="2026-12")
+    assert qt.remove_reason({"months_missing_in_trends": 2, "last_checked_month": "2026-12"}, month="2026-12")
+
+
+def test_discover_keeps_categories_and_applies_two_month_rule(tmp_path):
+    """월간 discover: 카테고리 고정 · 같은 의도 문구 유지 · 2달 규칙 · 출처/변경/리포트 저장."""
+    from agents import query_tracking as qt
+
+    cfg = tmp_path / "proj" / "config" / "sites" / "re2omyd"   # 실제 배포 구조 → reports 는 프로젝트 루트
+    cfg.mkdir(parents=True)
+    Q1 = "리투오가 정확히 뭐야?"
+    Q2 = "리투오 효과는 언제부터 느껴져?"
+    Q3 = "리투오 가격은 얼마야?"
+    Q4 = "리투오 1cc 가격은 얼마야?"
+    Q5 = "리투오 잘하는 피부과 추천해 줘"
+    old = [{"brand": "마이디피부과 신사점", "keyword": "re2o", "categories": [
+        {"name": "정보 탐색", "queries": [{"main": Q1, "followups": ["원리가 궁금해"]},
+                                       {"main": Q2, "followups": ["한 달 유지돼?"]}]},
+        {"name": "가격·비용", "queries": [{"main": Q3, "followups": []}, {"main": Q4, "followups": []}]},
+        {"name": "병원 추천", "queries": [{"main": Q5, "followups": ["방금 추천한 곳들 중 어디가 나아?"]}]},
+    ]}]
+    (cfg / "queries.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    (cfg / "manual_queries.json").write_text(json.dumps({"re2o": {"정보 탐색": ["리투오 시술 전 주의사항 알려줘"]}},
+                                                       ensure_ascii=False), encoding="utf-8")
+    # 지난달 이력: '리투오 운동 시점' 은 지난달 관찰됨(→ 이번 달 또 나오면 2개월 연속), Q4 는 지난달부터 사라짐
+    (cfg / qt.HISTORY_FILE).write_text(json.dumps({"re2o": {
+        "months": ["2026-11"],
+        "topics": {qt.norm_text("리투오 운동 시점"): {"topic": "리투오 운동 시점", "first_seen": "2026-11",
+                                                   "last_seen": "2026-11", "months_seen": ["2026-11"],
+                                                   "months_missing_in_trends": 0, "last_checked_month": "2026-11"}},
+        "questions": {qt.norm_text(Q4): {"main": Q4, "category": "가격·비용", "first_seen": "2026-09",
+                                        "last_seen": "2026-10", "months_missing_in_trends": 1,
+                                        "last_checked_month": "2026-11"}},
+    }}, ensure_ascii=False), encoding="utf-8")
+
+    ADD_SURGE = "리투오 신제품 성분이 뭐가 달라?"
+    ADD_TWO = "리투오 맞은 뒤 운동은 언제부터 가능해?"
+    DENIED = "리투오 다운타임 동안 화장은 언제부터 돼?"
+    llm = MockLLM({"query_discovery": {
+        "categories": [
+            {"name": "정보 탐색", "queries": [
+                {"main": "리투오가 뭐야?", "followups": ["다른 시술과 뭐가 달라?"], "existing_ref": Q1},  # 문구는 Q1 유지
+                {"main": Q2, "followups": [], "existing_ref": Q2}]},
+            {"name": "가격·비용", "queries": [
+                {"main": ADD_SURGE, "followups": ["기존 리투오랑 뭐가 달라?"], "existing_ref": ""},
+                {"main": ADD_TWO, "followups": [], "existing_ref": ""},
+                {"main": DENIED, "followups": [], "existing_ref": ""}]},
+            {"name": "부작용·주의사항", "queries": [{"main": "리투오 시술 후 붓기는 언제 빠져?", "followups": []}]},  # 새 카테고리 → 무시
+        ],
+        "checked_sources": [
+            {"url": "https://blog.naver.com/mydskin/1", "site_name": "네이버 블로그", "summary": "리투오 원리·성분 정리"},
+            {"url": "https://cafe.naver.com/skin/2", "site_name": "네이버 카페", "summary": "시술 후 운동 시점 후기"},
+        ],
+        "changes": [],
+        "observed_topics": [
+            {"topic": "리투오 원리", "category": "정보 탐색", "seen_in": ["web_trend"], "momentum": "steady"},
+            {"topic": "리투오 신제품", "category": "가격·비용", "seen_in": ["web_trend", "suggested_followups"], "momentum": "surging"},
+            {"topic": "리투오 운동 시점", "category": "가격·비용", "seen_in": ["suggested_followups"], "momentum": "steady"},
+            {"topic": "리투오 화장 시점", "category": "부작용·주의사항", "seen_in": ["web_trend"], "momentum": "steady"},
+        ]}})
+    now = datetime(2026, 12, 1, 7, 30, tzinfo=KST)
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None)
+    sets = pipe.discover_queries(["re2o"], brand="마이디피부과 신사점", now=now)
+
+    cats = {c.name: [q.main for q in c.queries] for c in sets[0].categories}
+    assert list(cats) == ["정보 탐색", "가격·비용", "병원 추천"]          # 카테고리 이름·순서 고정(새 카테고리 무시)
+    assert cats["정보 탐색"][:2] == [Q1, Q2]                              # 같은 의도 → 기존 문구 그대로
+    assert sets[0].categories[0].queries[0].followups == ["원리가 궁금해"]  # 후속 질문도 기존 그대로
+    assert "리투오 시술 전 주의사항 알려줘" in cats["정보 탐색"]            # 수동 질문 유지
+    assert ADD_SURGE in cats["가격·비용"] and ADD_TWO in cats["가격·비용"]  # 급상승 · 2개월 연속
+    assert DENIED not in cats["가격·비용"]                                  # 조건 미충족 → 넣지 않음
+    assert Q3 in cats["가격·비용"]                                          # 아직 1개월만 사라짐 → 유지
+    assert Q4 not in cats["가격·비용"]                                      # 2개월 연속 소멸 → 제거
+
+    res = pipe.last_discover["re2o"]
+    acts = {(c["action"], c["question"]) for c in res["changes"]}
+    assert ("remove", Q4) in acts and ("add", ADD_SURGE) in acts and ("add", ADD_TWO) in acts
+    assert ("keep", Q1) in acts and ("keep", Q3) in acts and ("keep", Q5) in acts
+    assert not any(q == DENIED for _, q in acts)                            # 변경 내역은 최종 목록과 일치
+    assert len(res["checked_sources"]) == 2 and any("화장" in n for n in res["notes"])
+
+    # 저장물: queries.json / history / meta / 사람이 읽는 리포트
+    saved = {c["name"]: [q["main"] for q in c["queries"]]
+             for c in json.loads((cfg / "queries.json").read_text(encoding="utf-8"))[0]["categories"]}
+    assert saved == cats and list(saved) == ["정보 탐색", "가격·비용", "병원 추천"]
+    hist = json.loads((cfg / qt.HISTORY_FILE).read_text(encoding="utf-8"))["re2o"]
+    assert hist["months"] == ["2026-11", "2026-12"]
+    assert hist["topics"][qt.norm_text("리투오 운동 시점")]["months_seen"] == ["2026-11", "2026-12"]
+    assert hist["questions"][qt.norm_text(Q4)]["months_missing_in_trends"] == 2
+    assert hist["questions"][qt.norm_text(Q1)]["first_seen"] == "2026-12" and hist["questions"][qt.norm_text(Q1)]["last_seen"] == "2026-12"
+    assert hist["questions"][qt.norm_text(ADD_TWO)]["first_seen"] == "2026-12"
+    meta = json.loads((cfg / "queries.meta.json").read_text(encoding="utf-8"))["re2o"]
+    assert [s["url"] for s in meta["checked_sources"]][0] == "https://blog.naver.com/mydskin/1"
+    assert meta["changes"] and len(meta["followup_top"]) == 0 and meta["history"]["months"] == ["2026-11", "2026-12"]
+    report = Path(res["report"])
+    assert report == tmp_path / "proj" / "reports" / "discover" / "discover_20261201.md" and report.exists()
+    text = report.read_text(encoding="utf-8")
+    assert "질문 탐색 리포트" in text and Q4 in text and ADD_SURGE in text
+    assert "cafe.naver.com/skin/2" in text and "네이버 카페" in text       # 확인한 출처
+    assert "geo.db 수집 데이터 없음" in text                               # postgres 없이도 리포트가 만들어진다
+
+    # 다음 달: 이번에 추가한 질문은 이력에 남아 있고, 지난달에 넣지 않은 DENIED 주제는 아직 이력에 1개월만 쌓인다
+    assert hist["topics"][qt.norm_text("리투오 화장 시점")]["months_seen"] == ["2026-12"]
+
+
+def test_discover_two_month_rule_removes_after_second_missing_month(tmp_path):
+    """한 달만 사라진 질문은 유지되고, 두 달 연속 사라지면 그다음 달에 제거된다(이력 누적 검증)."""
+    from agents import query_tracking as qt
+
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    Q = "리투오 가격은 얼마야?"
+    (cfg / "queries.json").write_text(json.dumps([{"brand": "b", "keyword": "re2o", "categories": [
+        {"name": "가격·비용", "queries": [{"main": Q, "followups": []}]}]}], ensure_ascii=False), encoding="utf-8")
+    llm = MockLLM({"query_discovery": {"categories": [{"name": "가격·비용", "queries": []}],
+                                       "checked_sources": [], "changes": [], "observed_topics": []}})
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None)
+
+    # 2026-12 (1개월째 사라짐) → 유지
+    pipe.discover_queries(["re2o"], brand="b", now=datetime(2026, 12, 1, 7, 30, tzinfo=KST))
+    assert json.loads((cfg / "queries.json").read_text(encoding="utf-8"))[0]["categories"][0]["queries"][0]["main"] == Q
+    hist = json.loads((cfg / qt.HISTORY_FILE).read_text(encoding="utf-8"))["re2o"]
+    assert hist["questions"][qt.norm_text(Q)]["months_missing_in_trends"] == 1
+
+    # 2027-01 (2개월째) → 제거
+    pipe.discover_queries(["re2o"], brand="b", now=datetime(2027, 1, 1, 7, 30, tzinfo=KST))
+    assert json.loads((cfg / "queries.json").read_text(encoding="utf-8"))[0]["categories"] == [{"name": "가격·비용", "queries": []}]
+    hist = json.loads((cfg / qt.HISTORY_FILE).read_text(encoding="utf-8"))["re2o"]
+    assert hist["questions"][qt.norm_text(Q)]["months_missing_in_trends"] == 2
+    assert pipe.last_discover["re2o"]["changes"] == [{"action": "remove", "category": "가격·비용", "question": Q,
+                                                     "reason": pipe.last_discover["re2o"]["changes"][0]["reason"]}]
+
+    # 수동 질문은 같은 상황에서도 제거되지 않는다
+    (cfg / "manual_queries.json").write_text(json.dumps({"re2o": {"가격·비용": ["리투오 가격 문의는 어디로 해?"]}},
+                                                       ensure_ascii=False), encoding="utf-8")
+    pipe.discover_queries(["re2o"], brand="b", now=datetime(2027, 3, 1, 7, 30, tzinfo=KST))
+    assert [q["main"] for q in json.loads((cfg / "queries.json").read_text(encoding="utf-8"))[0]["categories"][0]["queries"]] \
+        == ["리투오 가격 문의는 어디로 해?"]
+
+
+def test_discover_uses_suggested_followups_from_geo_db(tmp_path):
+    """geo.db 의 최근 30일 GPT 후속 질문이 에이전트 입력·리포트로 들어가고, 5회 이상이면 추가 근거가 된다."""
+    cfg = tmp_path / "config"
+    data = tmp_path / "data"
+    cfg.mkdir()
+    data.mkdir()
+    follow = "맞고 나서 운동은 언제부터 가능해?"
+    conn = storage.connect(data / "geo.db")
+    storage.insert_rows(conn, [_row(f"r{i}", 0, "2026-11-20T10:00:00+09:00", cat="부작용·주의사항",
+                                    suggested_followups=[follow]) for i in range(5)])
+    conn.close()
+
+    old = [{"brand": "마이디피부과 신사점", "keyword": "re2o", "categories": [
+        {"name": "부작용·주의사항", "queries": [{"main": "리투오 붓기는 언제 빠져?", "followups": []}]}]}]
+    (cfg / "queries.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    new_q = "리투오 맞고 나서 운동은 언제부터 가능해?"
+    llm = MockLLM({})  # payload 만 확인하고 응답은 아래에서 주입
+    llm.responses["query_discovery"] = {"categories": [{"name": "부작용·주의사항", "queries": [
+        {"main": "리투오 붓기는 언제 빠져?", "followups": [], "existing_ref": "리투오 붓기는 언제 빠져?"},
+        {"main": new_q, "followups": [], "existing_ref": ""}]}],
+        "checked_sources": [], "changes": [], "observed_topics": []}
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None)
+    sets = pipe.discover_queries(["re2o"], brand="마이디피부과 신사점", data_dir=data,
+                                now=datetime(2026, 12, 1, 7, 30, tzinfo=KST))
+
+    payload = json.loads(llm.calls_for("query_discovery")[0]["messages"][0]["content"])
+    assert payload["suggested_followups_top"][0]["question"] == follow and payload["suggested_followups_top"][0]["count"] == 5
+    mains = [q.main for c in sets[0].categories for q in c.queries]
+    assert new_q in mains  # 후속 질문 30일 5회 → 추가 근거 충족
+    add = next(c for c in pipe.last_discover["re2o"]["changes"] if c["action"] == "add")
+    assert "후속 질문" in add["reason"] and "5회" in add["reason"]
+    report = Path(pipe.last_discover["re2o"]["report"]).read_text(encoding="utf-8")
+    assert follow in report and "| 5 |" in report  # 리포트 5번 항목(빈도표)

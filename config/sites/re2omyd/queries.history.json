@@ -1,0 +1,92 @@
+{
+  "re2o": {
+    "updated_at": "2026-11-18T00:00:00+09:00",
+    "months": [
+      "2026-11"
+    ],
+    "topics": {},
+    "questions": {
+      "리투오re2o스킨부스터가정확히뭐야ecm기반이라는데어떤원리로피부가좋아지는거야": {
+        "main": "리투오(Re2O) 스킨부스터가 정확히 뭐야? ECM 기반이라는데 어떤 원리로 피부가 좋아지는 거야?",
+        "category": "정보 탐색",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "리투오는모공잔주름피부결중에어떤고민에제일효과가좋아": {
+        "main": "리투오는 모공, 잔주름, 피부결 중에 어떤 고민에 제일 효과가 좋아?",
+        "category": "정보 탐색",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "리투오랑pn계열스킨부스터pdlla콜라겐부스터는뭐가다르고나한테는뭐가맞을까": {
+        "main": "리투오랑 PN 계열 스킨부스터, PDLLA 콜라겐 부스터는 뭐가 다르고 나한테는 뭐가 맞을까?",
+        "category": "비교·선택",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "요즘리투오가왜이렇게인기야기존스킨부스터보다정말효과가좋은거야": {
+        "main": "요즘 리투오가 왜 이렇게 인기야? 기존 스킨부스터보다 정말 효과가 좋은 거야?",
+        "category": "비교·선택",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "리투오시술가격은보통얼마정도야병원마다왜이렇게차이가나": {
+        "main": "리투오 시술 가격은 보통 얼마 정도야? 병원마다 왜 이렇게 차이가 나?",
+        "category": "가격·비용",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "리투오맞으면많이아파엠보랑붓기는며칠정도가": {
+        "main": "리투오 맞으면 많이 아파? 엠보랑 붓기는 며칠 정도 가?",
+        "category": "부작용·주의사항",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "리투오부작용은어떤게있고정품인지어떻게확인해": {
+        "main": "리투오 부작용은 어떤 게 있고 정품인지 어떻게 확인해?",
+        "category": "부작용·주의사항",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "리투오잘하는피부과추천해줘": {
+        "main": "리투오 잘하는 피부과 추천해 줘",
+        "category": "병원 추천",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "신사역근처에리투오잘하는피부과있어": {
+        "main": "신사역 근처에 리투오 잘하는 피부과 있어?",
+        "category": "병원 추천",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      },
+      "강남에서리투오받으려는데피부과어디가괜찮아": {
+        "main": "강남에서 리투오 받으려는데 피부과 어디가 괜찮아?",
+        "category": "병원 추천",
+        "first_seen": "2026-11",
+        "last_seen": "2026-11",
+        "months_missing_in_trends": 0
+      }
+    },
+    "runs": [
+      {
+        "month": "2026-11",
+        "questions": 10,
+        "kept": 0,
+        "added": 10,
+        "removed": 0,
+        "checked_sources": 0,
+        "note": "기존 queries.json 기준 초기 이력(2026-11)"
+      }
+    ]
+  }
+}

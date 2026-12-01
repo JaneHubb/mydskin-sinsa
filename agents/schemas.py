@@ -32,6 +32,53 @@ class QuerySet(_Strict):
     categories: list[Category]
 
 
+class ProposedQuery(Query):
+    """질문 탐색 단계에서만 쓰는 확장: 이 질문이 대응하는 기존 질문 문장(없으면 "").
+    같은 의도면 문구를 그대로 유지해야 대시보드 시계열 비교가 끊기지 않는다."""
+
+    existing_ref: str = ""
+
+
+class ProposedCategory(_Strict):
+    name: str
+    queries: list[ProposedQuery]
+
+
+class CheckedSource(_Strict):
+    """WebSearch로 실제 확인한 페이지/플랫폼 1곳(질문 탐색 투명성 리포트용)."""
+
+    url: str
+    site_name: str = ""
+    summary: str = ""
+
+
+class QuestionChange(_Strict):
+    """이번 달 질문 목록에서 무엇을 유지·추가·제거했고 왜 그랬는지."""
+
+    action: Literal["keep", "add", "remove"]
+    category: str
+    question: str
+    reason: str
+
+
+class ObservedTopic(_Strict):
+    """이번 달 웹 트렌드·GPT 후속 질문에서 실제로 관찰된 주제(2개월 연속 판정에 누적)."""
+
+    topic: str
+    category: str = ""
+    seen_in: list[Literal["web_trend", "suggested_followups"]] = []
+    momentum: Literal["surging", "steady", "fading"] = "steady"
+
+
+class QueryDiscovery(_Strict):
+    """QueryDiscoveryAgent 출력: 갱신된 카테고리 + 확인한 출처 + 변경 내역 + 이번 달 관찰 주제."""
+
+    categories: list[ProposedCategory]
+    checked_sources: list[CheckedSource] = []
+    changes: list[QuestionChange] = []
+    observed_topics: list[ObservedTopic] = []
+
+
 # 2. DiagnosisAgent
 class Weakness(_Strict):
     keyword: str

@@ -17,7 +17,9 @@ from .evidence import EvidenceResearchAgent
 from .orchestrator import OrchestratorAgent
 from .prechecks import norm_path
 from .query_discovery import QueryDiscoveryAgent
-from .schemas import Diagnosis, GateDecision, PatchSet, Plan, QuerySet, Violation, Weakness
+from .query_tracking import (HISTORY_FILE, history_payload, load_history, month_str, reconcile, save_history,
+                             update_history, write_report)
+from .schemas import Category, Diagnosis, GateDecision, PatchSet, Plan, Query, QuerySet, Violation, Weakness
 from .strategy import StrategyAgent
 
 KST = timezone(timedelta(hours=9))
@@ -163,42 +165,46 @@ def fact_weaknesses(findings: list[dict], brand: str) -> list[Weakness]:
             for key, items in groups.items()]
 
 
-def _merge_manual_queries(config_dir: Path, sets: list[QuerySet]) -> list[QuerySet]:
-    """manual_queries.json(키워드 -> 카테고리 -> 질문 목록)을 자동 생성 질문에 합친다."""
+def _manual_items(config_dir: Path) -> dict:
+    """manual_queries.json(키워드 → 카테고리 → 질문 목록)을 키워드별 dict로 읽는다."""
     mpath = config_dir / "manual_queries.json"
     if not mpath.exists():
-        return sets
-    raw = json.loads(mpath.read_text(encoding="utf-8"))
+        return {}
+    try:
+        raw = json.loads(mpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
     if not isinstance(raw, dict):
-        return sets
-    by_kw = {str(k).casefold(): v for k, v in raw.items() if isinstance(v, dict)}
-    merged: list[QuerySet] = []
-    for qs in sets:
-        cat_map = by_kw.get(qs.keyword.casefold())
-        if not cat_map:
-            merged.append(qs)
-            continue
-        data = qs.model_dump()
-        cats = {c["name"]: c for c in data.get("categories", [])}
-        for cat_name, items in cat_map.items():
-            if not isinstance(items, list) or not items:
-                continue
-            target = cats.get(cat_name)
-            if target is None:
-                target = {"name": cat_name, "queries": []}
-                data.setdefault("categories", []).append(target)
-                cats[cat_name] = target
-            seen = {q["main"].strip() for q in target["queries"]}
-            for it in items:
-                q_obj = {"main": it.strip(), "followups": []} if isinstance(it, str) else (
-                    {"main": str(it.get("main", "")).strip(), "followups": list(it.get("followups") or [])}
-                    if isinstance(it, dict) else None
-                )
-                if q_obj and q_obj["main"] and q_obj["main"] not in seen:
-                    target["queries"].append(q_obj)
-                    seen.add(q_obj["main"])
-        merged.append(QuerySet.model_validate(data))
-    return merged
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+
+
+def _existing_categories(old: list[dict], brand: str, keyword: str) -> list[dict]:
+    """기존 queries.json 에서 이 브랜드·키워드의 카테고리(고정 체계)만 꺼낸다."""
+    for qs in old:
+        if qs.get("brand") == brand and str(qs.get("keyword", "")).casefold() == keyword.casefold():
+            return [c for c in qs.get("categories", []) if isinstance(c, dict)]
+    return []
+
+
+def _suggested_followups(data_dir: str | Path | None, now: datetime, keywords: list[str], days: int = 30) -> dict[str, list[dict]]:
+    """data/{site_id}/geo.db 의 최근 30일 후속 질문 빈도. DB가 없으면(첫 달) 빈 목록으로 진행."""
+    if not data_dir:
+        return {}
+    db = Path(data_dir) / "geo.db"
+    if not db.exists():
+        return {}
+    from collector import storage
+
+    since = (now - timedelta(days=days)).isoformat(timespec="seconds")
+    conn = storage.connect(db)
+    try:
+        return {kw: storage.top_suggested_followups(conn, since, keyword=kw, limit=20) for kw in keywords}
+    except Exception as e:  # 수집 DB가 깨져도 질문 갱신은 계속(후속 질문 입력만 비운다)
+        print(f"    geo.db 후속 질문 집계 실패 → 입력 없이 진행: {e}", flush=True)
+        return {kw: [] for kw in keywords}
+    finally:
+        conn.close()
 
 
 def backup_queries(path: str | Path, dest_dir: str | Path | None = None, *, now: datetime | None = None) -> Path | None:
@@ -222,13 +228,16 @@ class GeoPipeline:
     def __init__(self, *, llm, config_dir: str | Path, repo, publisher,
                  summary_provider: Callable[[], tuple[list[dict], list[dict]]] | None = None,
                  window_provider: Callable[[], dict] | None = None,
-                 trace_dir: str | Path | None = None, strict_omission_check: bool = False, max_rejections: int = 2):
+                 trace_dir: str | Path | None = None, strict_omission_check: bool = False, max_rejections: int = 2,
+                 reports_dir: str | Path | None = None):
         self.config_dir = Path(config_dir)
         self.repo, self.publisher, self.summary_provider = repo, publisher, summary_provider
         self.window_provider = window_provider  # 분석 구간 표본 현황(수집 공백 포함) 기록용
         self.trace_dir = Path(trace_dir) if trace_dir else None
+        self.reports_dir = Path(reports_dir) if reports_dir else None  # 기본: 프로젝트 루트의 reports/
         self.strict_omission_check, self.max_rejections = strict_omission_check, max_rejections
         self.last_queries_backup: Path | None = None  # discover 직전 목록 백업 위치(로그·검토용)
+        self.last_discover: dict[str, dict] = {}  # discover 키워드별 결과 요약(로그·테스트용)
         self.query_agent = QueryDiscoveryAgent(llm)
         self.diagnosis_agent = DiagnosisAgent(llm)
         self.evidence_agent = EvidenceResearchAgent(llm)
@@ -238,24 +247,96 @@ class GeoPipeline:
     def _cfg(self, name: str) -> dict:
         return json.loads((self.config_dir / name).read_text(encoding="utf-8"))
 
+    def _reports_dir(self) -> Path:
+        if self.reports_dir:
+            return self.reports_dir
+        parts = self.config_dir.parts
+        if len(parts) >= 3 and parts[-3:-1] == ("config", "sites"):  # config/sites/<사이트> → 프로젝트 루트/reports
+            return Path(*parts[:-3]) / "reports"
+        return self.config_dir.parent / "reports"
+
     def discover_queries(self, keywords: list[str] | None = None, brand: str | None = None,
-                         site_summary: str | dict | None = None) -> list[QuerySet]:
-        """brand·keywords를 주면 site_profile.json 없이도 동작(소스 레포 미연결 사이트용).
-        다른 키워드의 기존 질문 세트는 유지하고, 이번 키워드만 교체한다."""
+                         site_summary: str | dict | None = None, data_dir: str | Path | None = None,
+                         now: datetime | None = None) -> list[QuerySet]:
+        """월간 질문 갱신. 카테고리는 고정하고 질문만 2개월 규칙으로 유지·추가·제거한다.
+
+        - 기존 queries.json(스냅샷) + queries.history.json(월간 이력) + geo.db 최근 30일 후속 질문을
+          QueryDiscoveryAgent 에 넘겨 제안을 받고, `query_tracking.reconcile` 로 규칙을 적용한다.
+        - 결과는 queries.json · queries.meta.json(출처·변경·관찰 주제) · reports/discover/discover_YYYYMMDD.md 에 남긴다.
+        brand·keywords를 주면 site_profile.json 없이도 동작(소스 레포 미연결 사이트용).
+        다른 키워드의 기존 질문 세트는 유지하고, 이번 키워드만 교체한다.
+        """
         if brand is None or keywords is None:
             profile = self._cfg("site_profile.json")
             brand, keywords = brand or profile["brand"], keywords or profile["keywords"]
+        now = (now or datetime.now(KST)).astimezone(KST)
+        month = month_str(now)
         ctx = site_summary if isinstance(site_summary, dict) else {kw: site_summary for kw in keywords}
-        sets = [self.query_agent.run(brand, kw, ctx.get(kw)) for kw in keywords]
-        sets = _merge_manual_queries(self.config_dir, sets)
         path = self.config_dir / "queries.json"
         old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
         self.last_queries_backup = backup_queries(path) if path.exists() else None  # 덮어쓰기 전 보관
+        hist_path = self.config_dir / HISTORY_FILE
+        history = load_history(hist_path)
+        manual = _manual_items(self.config_dir)
+        suggested = _suggested_followups(data_dir, now, list(keywords))
+        sets: list[QuerySet] = []
+        self.last_discover = {}
+        for kw in keywords:
+            existing = _existing_categories(old, brand, kw)
+            entry = history.setdefault(kw, {})
+            manual_kw = next((v for k, v in manual.items() if k.casefold() == kw.casefold()), {})
+            result = self.query_agent.run(brand, kw, ctx.get(kw), as_of=now.strftime("%Y-%m-%d"), existing=existing,
+                                          history=history_payload(entry, month),
+                                          suggested_followups_top=suggested.get(kw, []))
+            proposal = [c.model_dump() for c in result.categories]
+            observed = [t.model_dump() for t in result.observed_topics]
+            sources = [s.model_dump() for s in result.checked_sources]
+            cats, changes, notes = reconcile(existing=existing, proposal=proposal, manual=manual_kw, hist=entry,
+                                             suggested=suggested.get(kw, []), observed=observed, month=month)
+            qs = QuerySet(brand=brand, keyword=kw,
+                          categories=[Category(name=c["name"], queries=[Query(**q) for q in c["queries"]])
+                                      for c in cats])
+            sets.append(qs)
+            finals = [{"main": q["main"], "category": c["name"]} for c in cats for q in c["queries"]]
+            update_history(entry, month=month, observed=observed, final_questions=finals,
+                           proposed=[t for c in proposal for q in c.get("queries", [])
+                                     for t in (q.get("main") or "", q.get("existing_ref") or "")], now=now)
+            entry.setdefault("runs", []).append({"month": month, "questions": len(finals),
+                                                 "kept": sum(c["action"] == "keep" for c in changes),
+                                                 "added": sum(c["action"] == "add" for c in changes),
+                                                 "removed": sum(c["action"] == "remove" for c in changes),
+                                                 "checked_sources": len(sources)})
+            entry["runs"] = entry["runs"][-24:]
+            meta = getattr(self.query_agent.llm, "last_meta", {}) or {}
+            report = write_report(self._reports_dir() / "discover" / f"discover_{now:%Y%m%d}.md",
+                                  brand=brand, keyword=kw, month=month, categories=cats, changes=changes,
+                                  checked_sources=sources, observed=observed, suggested=suggested.get(kw, []),
+                                  hist=entry, notes=notes, searches=meta.get("web_search_queries"),
+                                  followup_top=suggested.get(kw, []))
+            self._write_discover_meta(kw, ctx.get(kw), result, sources, changes, observed, suggested.get(kw, []),
+                                      entry, meta, now)
+            self.last_discover[kw] = {"questions": len(finals), "changes": changes, "checked_sources": sources,
+                                      "observed_topics": observed, "report": str(report), "notes": notes}
+        save_history(hist_path, history)
         done = {s.keyword.casefold() for s in sets}
-        keep = [q for q in old if q.get("brand") == brand and q["keyword"].casefold() not in done]
+        keep = [q for q in old if q.get("brand") == brand and str(q.get("keyword", "")).casefold() not in done]
         self.config_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(keep + [s.model_dump() for s in sets], ensure_ascii=False, indent=2), encoding="utf-8")
         return sets
+
+    def _write_discover_meta(self, keyword: str, ctx, result, sources: list[dict], changes: list[dict],
+                            observed: list[dict], suggested: list[dict], entry: dict, meta: dict,
+                            now: datetime) -> None:
+        """queries.meta.json: 어떤 출처를 봤고 무엇을 왜 바꿨는지 키워드별로 남긴다(투명성 리포트의 원본)."""
+        log = self.config_dir / "queries.meta.json"
+        old = json.loads(log.read_text(encoding="utf-8")) if log.exists() else {}
+        old[keyword] = {"generated_at": now.isoformat(timespec="seconds"), "discover_context": ctx,
+                        **meta, "checked_sources": sources, "followup_top": suggested, "changes": changes,
+                        "observed_topics": observed,
+                        "history": {"months": entry.get("months", []),
+                                    "topics": len(entry.get("topics") or {}),
+                                    "questions": len(entry.get("questions") or {})}}
+        log.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def weekly_cycle(self, audit_findings: list[dict] | None = None) -> dict:
         profile, facts, rules = self._cfg("site_profile.json"), self._cfg("brand_facts.json"), self._cfg("edit_rules.json")

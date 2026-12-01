@@ -13,7 +13,7 @@ AI(ChatGPT)가 피부과 관련 질문에 답할 때 **마이디피부과 신사
 | 단계 | 그림 속 이름 | 하는 일 | 파이썬 코드 | AI 프롬프트 |
 |---|---|---|---|---|
 | **①** | **온보딩** (최초 1회) | 사이트 구조 읽고 수정 범위·팩트·금지규칙 세팅 | [`agents/onboarding.py`](agents/onboarding.py) | - |
-| **②** | **질문 탐색** (월 1회) | 웹 트렌드로 메인·후속 질문 리스트 생성 | [`agents/query_discovery.py`](agents/query_discovery.py) | [`query_discovery.md`](agents/prompts/query_discovery.md) |
+| **②** | **질문 탐색** (월 1회) | 웹 트렌드 + 지난달 GPT 후속 질문으로 기존 질문을 유지·추가·제거 (2달 규칙) | [`agents/query_discovery.py`](agents/query_discovery.py)<br>[`agents/query_tracking.py`](agents/query_tracking.py) | [`query_discovery.md`](agents/prompts/query_discovery.md) |
 | **③** | **자동 측정** (매시) | ChatGPT 브라우저로 질문·수집해 `geo.db` 적재 (모델 0회) | [`collector/gpt_runner.py`](collector/gpt_runner.py)<br>[`collector/storage.py`](collector/storage.py) | - |
 | **④** | **주간 진단** (주 1회) | 최근 7일 인용 URL을 질문 의도(인용형/추천형)에 맞춰 골라 **페이지 전체**(소제목·표·FAQ·본문 8,000자)를 우리 페이지와 비교해 약점 도출 | [`agents/diagnosis.py`](agents/diagnosis.py) | [`diagnosis.md`](agents/prompts/diagnosis.md) |
 | **⬆** | **오케스트레이터 ① 플래닝** | 약점을 보고 수정 파일·허용 팩트·담당(`html` vs `content`) 지정 | [`agents/orchestrator.py`](agents/orchestrator.py) | [`orchestrator_planning.md`](agents/prompts/orchestrator_planning.md) |
@@ -73,19 +73,22 @@ tail -n 40 logs/collect.log
 |---|---|---|
 | 매시 정각 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `collect` | `re2o`와 `스킨보톡스` 두 키워드 ChatGPT 동시 수집 (`slot_hours=1`, 키워드당 하루 24세션) |
 | 매일 23:30 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `daily` | 수집 데이터 집계 및 대시보드 업데이트 |
-| 매월 1일 04:15 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `discover` | 질문 리스트 월간 재생성 — 키워드별 `queries.json`을 새로 만들고, 덮어쓰기 전 목록은 `config/sites/<사이트>/backups/queries_YYYYMMDD.json`에 보관(매시 `collect`와 겹치지 않게 15분) |
+| 매월 1일 07:30 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `discover` | 월간 질문 갱신 — 카테고리는 그대로 두고 질문만 2달 규칙으로 유지·추가·제거. 덮어쓰기 전 목록은 `config/sites/<사이트>/backups/queries_YYYYMMDD.json`에 보관 |
 | 매주 월 21:30 | [`scripts/cron_run.sh`](scripts/cron_run.sh) `weekly --target all` | 주간 진단·전략·검수·자동 반영 |
 
-- 서버용 crontab은 `python3 scripts/cron_schedule.py <프로젝트 절대경로>`가 서버 시간대에 맞춰 출력합니다(collect 매시·수 03시 제외 / weekly 수 03:00 / daily 23:30 / discover 매월 1일 04:15 KST).
+- 서버용 crontab은 `python3 scripts/cron_schedule.py <프로젝트 절대경로>`가 서버 시간대에 맞춰 출력합니다(collect 매시·수 03시 제외 / weekly 수 03:00 / daily 23:30 / discover 매월 1일 07:30 KST).
 - `discover`는 `claude` CLI(WebSearch)를 쓰므로 cron을 거는 계정으로 `claude` 로그인이 되어 있어야 합니다(`.env`의 `CLAUDE_CLI_PATH`).
-- `queries.json`은 월간 `discover`가 통째로 새로 쓰고, `manual_queries.json`에 적어 둔 질문은 그때마다 자동 병합됩니다.
+- `queries.json`은 월간 `discover`가 갱신합니다. **카테고리는 고정**이고 질문만 바뀝니다(같은 의도면 문구 그대로 → 대시보드 시계열 비교가 끊기지 않음).
+  - 새 질문은 ① 이번 달 급상승 ② 웹 트렌드·GPT 후속 질문에 2개월 연속 등장 ③ GPT 후속 질문 30일 내 5회 이상일 때만 추가
+  - 기존 질문은 웹 트렌드와 GPT 후속 질문 **양쪽에서 2개월 연속** 사라졌을 때만 제거(`manual_queries.json`은 제거 안 함)
+  - 이력은 [`re2omyd/queries.history.json`](config/sites/re2omyd/queries.history.json) · [`sinsa/queries.history.json`](config/sites/sinsa/queries.history.json)에 쌓이고, 결과는 `reports/discover/discover_YYYYMMDD.md`(확인한 출처·변경 이유 포함)와 `queries.meta.json`에 남습니다
 
 ---
 
 ## 5. 기타 참고
 
 - 설정 파일: [`config/targets.json`](config/targets.json) · `.env.example` (카페24 SFTP 포트 `3822`)
-- 수동 질문 추가: [`re2omyd/manual_queries.json`](config/sites/re2omyd/manual_queries.json) · [`sinsa/manual_queries.json`](config/sites/sinsa/manual_queries.json) — 카테고리 아래에 질문 문자열만 적어 두면 다음 질문 탐색(`discover`) 때 덮어쓰지 않고 자동 병합됩니다.
+- 수동 질문 추가: [`re2omyd/manual_queries.json`](config/sites/re2omyd/manual_queries.json) · [`sinsa/manual_queries.json`](config/sites/sinsa/manual_queries.json) — 카테고리 아래에 질문 문자열만 적어 두면 다음 질문 탐색(`discover`) 때 병합되고, 이후로는 절대 자동 제거되지 않습니다.
 - `sinsa` 온보딩 (최초 1회): `python run.py onboard --target sinsa --no-deploy`
 - 오프라인 단위 테스트: `pytest tests/test_smoke.py`
 - 서버 이관 안내: [`DEPLOY_SERVER.md`](DEPLOY_SERVER.md)

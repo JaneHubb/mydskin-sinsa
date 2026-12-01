@@ -145,23 +145,26 @@ def main() -> None:
 
     if a.command == "discover":  # 키워드별 → 해당 사이트 config_dir/queries.json. 소스 레포 불필요.
         kws = [T.keyword(a.keyword)] if a.keyword else [k for k in T.keywords if not a.target or k["site"] == a.target]
+        now = datetime.now(KST)
         for k in kws:
             site = T.site(k["site"])
-            cfg, _ = _dirs(site)
+            cfg, data = _dirs(site)
             llm = get_llm()
-            pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None)
-            sets = pipe.discover_queries([k["keyword"]], brand=site["brand"], site_summary=k.get("discover_context"))
-            n = sum(len(c.queries) for qs in sets for c in qs.categories)
+            pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=None, publisher=None, reports_dir=REPORTS)
+            pipe.discover_queries([k["keyword"]], brand=site["brand"], site_summary=k.get("discover_context"),
+                                  data_dir=data, now=now)
+            res = pipe.last_discover.get(k["keyword"], {})
+            ch = res.get("changes", [])
             meta = getattr(llm, "last_meta", {}) or {}
             searches = f", 웹 검색 {meta['web_search_requests']}회" if "web_search_requests" in meta else ""
-            if meta:  # 재현·검토용: 어떤 검색어로 조사했는지 남긴다
-                log = cfg / "queries.meta.json"
-                old = json.loads(log.read_text(encoding="utf-8")) if log.exists() else {}
-                old[k["keyword"]] = {"generated_at": datetime.now(KST).isoformat(timespec="seconds"),
-                                     "discover_context": k.get("discover_context"), **meta}
-                log.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"[{k['keyword']} → {k['site']}] 메인 질문 {n}개{searches} → {cfg / 'queries.json'}"
-                  + (f" (이전 목록 백업: {pipe.last_queries_backup})" if pipe.last_queries_backup else ""))
+            print(f"[{k['keyword']} → {k['site']}] 메인 질문 {res.get('questions', 0)}개 "
+                  f"(유지 {sum(c['action'] == 'keep' for c in ch)} · 추가 {sum(c['action'] == 'add' for c in ch)} · "
+                  f"제거 {sum(c['action'] == 'remove' for c in ch)}) · 확인한 출처 {len(res.get('checked_sources', []))}곳"
+                  f"{searches} → {cfg / 'queries.json'}")
+            if res.get("report"):
+                print(f"    리포트: {res['report']}")
+            if pipe.last_queries_backup:
+                print(f"    이전 목록 백업: {pipe.last_queries_backup}")
         return
 
     if a.command == "collect":  # 매시. LLM 미사용. --keyword 생략 시 등록된 모든 키워드 순차 수집.
