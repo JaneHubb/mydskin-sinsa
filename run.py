@@ -222,7 +222,7 @@ def main() -> None:
                 conn.close()
 
         def summary():
-            return _with_db(lambda c: storage.summarize(c, since))
+            return _with_db(lambda c: storage.summarize(c, since, brand_domains=profile.get("brand_domains")))
 
         def window():
             return _with_db(lambda c: storage.window_info(c, since, now.isoformat()))

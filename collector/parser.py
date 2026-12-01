@@ -74,15 +74,9 @@ def _is_brand_url(url: str, brand_domains: list[str]) -> bool:
 
     sinsa 표준 도메인은 mydskin.co.kr 이고, mydcompany.cafe24.com 은 같은 서버의 임시 도메인이다.
     예전 답변이 카페24 도메인을 인용해도 같은 브랜드 인용으로 집계하려면 두 도메인을 모두 넣아 둔다.
+    판정 규칙은 storage.is_brand_url 한 곳에 둔다(인용 URL 집계와 같은 기준).
     """
-    u = urlsplit(url)
-    host = u.netloc.lower().removeprefix("www.")
-    target = (host + u.path).rstrip("/") + "/"
-    for d in brand_domains:
-        d = re.sub(r"^https?://", "", d.lower()).removeprefix("www.").rstrip("/")
-        if target.startswith(d + "/") or ("/" not in d and host.endswith("." + d)):
-            return True
-    return False
+    return storage.is_brand_url(url, brand_domains)
 
 
 def _norm(s: str) -> str:

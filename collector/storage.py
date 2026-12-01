@@ -87,16 +87,113 @@ def _group(sess: list[dict], key) -> dict:
     return out
 
 
-def summarize(conn, since: str | None = None) -> tuple[list[dict], list[dict]]:
+def is_brand_url(url: str, brand_domains: list[str] | None) -> bool:
+    """우리 사이트 URL 판정. brand_domains 예: "re2omyd.com"(서브도메인 포함), "mydskin.co.kr/sinsa"(경로 한정).
+    파서(collector/parser.py)와 인용 URL 집계가 같은 기준을 쓰도록 여기 한 곳에 둔다."""
+    from urllib.parse import urlsplit
+
+    u = urlsplit(url)
+    host = u.netloc.lower().removeprefix("www.")
+    target = (host + u.path).rstrip("/") + "/"
+    for d in brand_domains or []:
+        d = re.sub(r"^https?://", "", (d or "").lower()).removeprefix("www.").rstrip("/")
+        if d and (target.startswith(d + "/") or ("/" not in d and host.endswith("." + d))):
+            return True
+    return False
+
+
+def _domain(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    return urlsplit(url).netloc.lower().removeprefix("www.")
+
+
+_RAW_CACHE: dict[tuple[str, float, int], list[dict]] = {}
+_RAW_CACHE_MAX = 400
+
+
+def _turn_sources(raw_path: str) -> list[dict]:
+    """Raw JSON 한 파일의 턴별 인용 출처(URL·제목·구간·질문). 파일이 없거나 깨졌으면 빈 목록.
+
+    같은 run_id는 여러 턴 행이 같은 파일을 가리키므로 (경로, mtime, 크기) 단위로 한 번만 읽는다."""
+    if not raw_path:
+        return []
+    try:
+        st = Path(raw_path).stat()
+    except OSError:
+        return []  # 보관 기간이 지나 지워진 Raw JSON — 수집 공백으로 취급하고 넘어간다
+    key = (str(raw_path), st.st_mtime, st.st_size)
+    if key in _RAW_CACHE:
+        return _RAW_CACHE[key]
+    out: list[dict] = []
+    try:
+        raw = json.loads(Path(raw_path).read_text(encoding="utf-8"))
+        for turn in raw.get("turns") or []:
+            q = turn.get("question") or ""
+            for s in turn.get("sources") or []:
+                url = (s.get("url") or "").strip()
+                if url.startswith("http"):
+                    out.append({"url": url, "title": (s.get("title") or "").strip(),
+                                "section": (s.get("section") or "").strip(), "question": q})
+    except (OSError, ValueError):
+        out = []
+    if len(_RAW_CACHE) >= _RAW_CACHE_MAX:
+        _RAW_CACHE.clear()
+    _RAW_CACHE[key] = out
+    return out
+
+
+def cited_urls_by_segment(rows: list[dict], brand_domains: list[str] | None = None,
+                          max_urls: int = 8) -> dict[tuple[str, str], list[dict]]:
+    """(keyword, category)별로 AI가 실제로 인용한 URL을 세션 수 기준으로 집계한다.
+
+    DB에는 도메인만 남으므로 원문 URL은 raw_path JSON에서 읽는다. 각 항목:
+    url, domain, title, count(그 URL을 인용한 대화 세션 수), sections(citation/thinking 횟수),
+    questions(그 URL이 인용된 질문 최대 3개), own(우리 사이트 여부).
+    """
+    agg: dict[tuple[str, str], dict[str, dict]] = {}
+    seen: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for r in rows:
+        seg = (r.get("keyword") or "", r.get("category") or "")
+        sources = _turn_sources(r.get("raw_path") or "")
+        if not sources:
+            continue
+        bucket = agg.setdefault(seg, {})
+        used = seen.setdefault(seg, set())
+        for s in sources:
+            url = s["url"]
+            item = bucket.setdefault(url, {"url": url, "domain": _domain(url), "title": s["title"],
+                                           "count": 0, "sections": {}, "questions": [],
+                                           "own": is_brand_url(url, brand_domains)})
+            if not item["title"] and s["title"]:
+                item["title"] = s["title"]
+            if s["section"]:
+                item["sections"][s["section"]] = item["sections"].get(s["section"], 0) + 1
+            if (r.get("run_id"), url) not in used:  # 대화 세션 1회만 센다
+                used.add((r.get("run_id"), url))
+                item["count"] += 1
+            q = s["question"]
+            if q and q not in item["questions"] and len(item["questions"]) < 3:
+                item["questions"].append(q)
+    return {seg: sorted(items.values(), key=lambda u: (-u["count"], u["url"]))[:max_urls]
+            for seg, items in agg.items()}
+
+
+def summarize(conn, since: str | None = None,
+              brand_domains: list[str] | None = None) -> tuple[list[dict], list[dict]]:
     """(keyword, category)별 세션 단위 지표와 경쟁사 노출 패턴. DiagnosisAgent 입력(대시보드와 같은 기준).
-    수집이 빠진 날은 그냥 표본에서 빠질 뿐이며, 표본이 0이면 빈 목록을 돌려준다."""
+    수집이 빠진 날은 그냥 표본에서 빠질 뿐이며, 표본이 0이면 빈 목록을 돌려준다.
+    top_source_urls(raw_path 원문 기준 실제 인용 URL)는 세션 수 순이며, brand_domains 를 주면 own=True 로 표시한다."""
+    rows = _rows(conn, since)
+    urls = cited_urls_by_segment(rows, brand_domains=brand_domains)
     summary, patterns = [], []
-    for (kw, cat), ss in _group(sessions(_rows(conn, since)), lambda s: (s["keyword"], s["category"])).items():
+    for (kw, cat), ss in _group(sessions(rows), lambda s: (s["keyword"], s["category"])).items():
         summary.append({"keyword": kw, "category": cat, **_rates(ss)})
         patterns.append({
             "keyword": kw, "category": cat,
             "top_competitors": Counter(c for s in ss for c in s["competitors"]).most_common(5),
             "top_source_domains": Counter(d for s in ss for d in s["source_domains"]).most_common(5),
+            "top_source_urls": urls.get((kw, cat), [])[:5],
         })
     return summary, patterns
 

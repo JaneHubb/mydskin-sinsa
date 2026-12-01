@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .diagnosis import DiagnosisAgent, fetch_competitor_pages
+from .diagnosis import DiagnosisAgent, fetch_competitor_pages, own_page_structures
 from .evidence import EvidenceResearchAgent
 from .orchestrator import OrchestratorAgent
 from .prechecks import norm_path
@@ -131,6 +131,19 @@ def _write_weekly_report(trace_dir: Path, name: str, result: dict, brand: str) -
         pub = result["publish"]
         if pub.get("commit"):
             lines += ["", f"## 4. 배포 기록", f"- 커밋 `{pub.get('commit')}` · 배포 성공 `{pub.get('ok')}`"]
+    comp = result.get("competitor_pages") or []
+    if comp:
+        reason_map = {"most_recommended": "추천형 구간 · 추천된 병원 페이지",
+                      "most_cited": "인용형 구간 · 가장 많이 인용된 페이지",
+                      "most_cited_fallback_for_recommendation": "추천형 구간 · 추천 병원 페이지 미수집 대체"}
+        lines += ["", "## 부록. 이번 주 분석한 경쟁 페이지(전체 구조 기준)"]
+        for p in comp:
+            st = p.get("stats") or {}
+            lines.append(f"- **{p.get('segment')}** · {p.get('title') or p.get('url')} — "
+                         f"{reason_map.get(p.get('selection_reason'), p.get('selection_reason'))}"
+                         f" (소제목 {st.get('headings', 0)} · 표 {st.get('tables', 0)} · "
+                         f"FAQ {st.get('faq_questions', 0)} · 본문 {st.get('text_length', 0)}자)")
+            lines.append(f"  - {p.get('url')}")
     md_path = out_dir / f"{stamp}.md"
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return md_path
@@ -249,7 +262,14 @@ class GeoPipeline:
         summary, competitors = self.summary_provider() if self.summary_provider else ([], [])
         window = self.window_provider() if self.window_provider else None
         print("[1/5] 진단·경쟁사 비교 중...", flush=True)
-        comp_pages = fetch_competitor_pages(competitors, exclude_domains=profile.get("brand_domains")) if summary else []
+        own_domains = list(profile.get("brand_domains") or []) or [profile.get("homepage_url") or ""]
+        comp_pages = fetch_competitor_pages(competitors, exclude_domains=own_domains,
+                                            segments=summary) if summary else []
+        own_pages = own_page_structures(self.repo, profile) if summary else []
+        if comp_pages:
+            print(f"    경쟁 페이지 {len(comp_pages)}건 전체 분석: "
+                  + ", ".join(f"{p.get('segment', '')}({p.get('selection_reason')}) {p.get('url')}"
+                              for p in comp_pages), flush=True)
         queries_by_seg: dict[str, list[str]] = {}
         if summary and (self.config_dir / "queries.json").exists():
             for qs in self._cfg("queries.json"):
@@ -257,7 +277,8 @@ class GeoPipeline:
                 for cat in qs.get("categories", []):
                     queries_by_seg[f"{kw} / {cat.get('name', '')}"] = [q["main"] for q in cat.get("queries", [])]
         weaknesses = self.diagnosis_agent.run(
-            summary, competitors, competitor_pages=comp_pages, queries_by_segment=queries_by_seg or None
+            summary, competitors, competitor_pages=comp_pages, queries_by_segment=queries_by_seg or None,
+            own_pages=own_pages or None,
         ).weaknesses if summary else []
         weaknesses += fact_weaknesses(audit_findings or [], profile["brand"])  # 사실 불일치는 항상 최우선 입력
         diagnosis = Diagnosis(weaknesses=weaknesses)
@@ -270,7 +291,10 @@ class GeoPipeline:
         if not plan.priority_targets:
             return {"status": "no_plan", "diagnosis": diagnosis.model_dump()}
         print(f"[3/5] 외부 근거 수집 중... (대상 {len(plan.priority_targets)}개)", flush=True)
-        evidences = self.evidence_agent.run(plan, weaknesses, profile["brand"], cited_pages=comp_pages or None)
+        evidences = self.evidence_agent.run(plan, weaknesses, profile["brand"],
+                                            cited_pages=[{k: p.get(k) for k in
+                                                          ("domain", "url", "title", "selection_reason", "snippet")}
+                                                         for p in comp_pages] or None)
         effective_facts = {**facts, "facts": facts.get("facts", []) + evidences}
         if evidences:
             ev_ids = [e["fact_id"] for e in evidences]
@@ -285,6 +309,8 @@ class GeoPipeline:
         print(f"[5/5] 검수 완료: {rev.decision} (반려 {rev.rejections}회)", flush=True)
         result = {"status": "rejected", "data_samples": sum(x.get("n", 0) for x in summary), "data_window": window,
                   "diagnosis": diagnosis.model_dump(), "plan": plan.model_dump(),
+                  "competitor_pages": [{k: p.get(k) for k in ("segment", "selection_reason", "clinic", "url", "title", "stats")}
+                                       for p in comp_pages],
                   "decision": rev.decision, "rejections": rev.rejections, "attempts": rev.attempts, "publish": None}
         if rev.decision == "PASS":  # 검수 통과분만 배포. 실패 시 사람에게 에스컬레이션(배포 없음).
             goals = "; ".join(t.goal for t in plan.priority_targets)[:120]

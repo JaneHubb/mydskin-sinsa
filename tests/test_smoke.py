@@ -890,6 +890,174 @@ def test_trace_names_are_kst(tmp_path, monkeypatch):
     assert weekly_since(tmp_path / "t", datetime(2026, 11, 18, 3, 0, tzinfo=KST)) == "2026-11-01T03:00:00+09:00"
 
 
+# ---------------- 경쟁 페이지 전체 분석: 인용 URL · 의도별 선택 · 전체 구조 ----------------
+def _raw_json(path: Path, run_id: str, ts: str, category: str, turns: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"run_id": run_id, "ts": ts, "brand": "마이디피부과 신사점", "keyword": "re2o",
+                                "category": category, "turns": turns}, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_cited_urls_from_raw_path_and_missing_files(tmp_path):
+    """DB에는 도메인만 남으므로, 원문 URL은 raw_path JSON에서 (keyword, category)별로 집계한다."""
+    p1 = _raw_json(tmp_path / "raw" / "a.json", "r1", "2026-11-18T10:00:00+09:00", "가격·비용", [
+        {"question": "리투오 가격은?", "sources": [{"url": "https://blog.naver.com/y/2", "title": "리투오 가격", "section": "citation"},
+                                                    {"url": "https://re2omyd.com/re2o.html", "title": "리투오", "section": "thinking"}]},
+        {"question": "가격 차이 이유는?", "sources": [{"url": "https://blog.naver.com/y/2", "title": "리투오 가격", "section": "inline"}]},
+    ])
+    p2 = _raw_json(tmp_path / "raw" / "b.json", "r2", "2026-11-19T11:00:00+09:00", "가격·비용", [
+        {"question": "가격 비교해줘", "sources": [{"url": "https://blog.naver.com/y/2", "title": "리투오 가격", "section": "citation"},
+                                                   {"url": "https://c-clinic.example/pricing", "title": "C피부과 가격표", "section": "citation"}]},
+    ])
+    rows = [_row("r1", 0, "2026-11-18T10:00:00+09:00", cat="가격·비용", raw_path=str(p1)),
+            _row("r1", 1, "2026-11-18T10:00:00+09:00", cat="가격·비용", raw_path=str(p1)),
+            _row("r2", 0, "2026-11-19T11:00:00+09:00", cat="가격·비용", raw_path=str(p2)),
+            _row("r3", 0, "2026-11-19T12:00:00+09:00", cat="가격·비용", raw_path=str(tmp_path / "raw" / "gone.json"))]
+    urls = storage.cited_urls_by_segment(rows, brand_domains=["re2omyd.com"])[("re2o", "가격·비용")]
+    by_url = {u["url"]: u for u in urls}
+    assert by_url["https://blog.naver.com/y/2"]["count"] == 2          # 대화 2세션에서 인용(턴 중복은 1회)
+    assert by_url["https://blog.naver.com/y/2"]["questions"][0] == "리투오 가격은?"
+    assert by_url["https://re2omyd.com/re2o.html"]["own"] is True      # 우리 페이지는 표시만 하고 남긴다
+    assert by_url["https://c-clinic.example/pricing"]["own"] is False
+    assert urls[0]["url"] == "https://blog.naver.com/y/2"               # 세션 수 순
+
+    # Raw JSON이 지워져도(보관 기간 만료) 에러 없이 그 세션만 빠진다
+    assert storage.cited_urls_by_segment(rows[3:]) == {}
+
+    conn = storage.connect(tmp_path / "geo.db")
+    storage.insert_rows(conn, rows)
+    summary, patterns = storage.summarize(conn, brand_domains=["re2omyd.com"])
+    assert summary[0]["n"] == 3 and patterns[0]["top_source_urls"][0]["count"] == 2
+    assert patterns[0]["top_source_domains"] == [] and "top_competitors" in patterns[0]  # 기존 키 유지
+
+
+def test_competitor_target_selection_by_intent():
+    """질문이 인용용이면 가장 많이 인용된 상세 페이지, 추천용이면 추천된 병원의 페이지를 고른다."""
+    from agents.diagnosis import classify_intent, select_competitor_targets
+
+    assert classify_intent("병원 추천")[0] == "most_recommended" and classify_intent("가격·비용")[0] == "most_cited"
+    assert classify_intent("비교·선택")[0] == "most_cited" and classify_intent("정보 탐색")[0] == "most_cited"
+    assert classify_intent("기타", {"citation_rate": 0.1, "recommendation_rate": 0.4})[0] == "most_recommended"
+
+    patterns = [
+        {"keyword": "re2o", "category": "병원 추천", "top_competitors": [["A피부과", 4], ["B의원", 2]],
+         "top_source_urls": [{"url": "https://blog.naver.com/x/1", "domain": "blog.naver.com", "title": "리투오 추천 정리", "count": 3},
+                             {"url": "https://a-clinic.example/re2o", "domain": "a-clinic.example", "title": "A피부과 리투오 시술 안내", "count": 2},
+                             {"url": "https://re2omyd.com/re2o.html", "domain": "re2omyd.com", "title": "리투오", "count": 1, "own": True}]},
+        {"keyword": "re2o", "category": "가격·비용", "top_competitors": [],
+         "top_source_urls": [{"url": "https://re2omyd.com/re2o.html", "domain": "re2omyd.com", "title": "리투오", "count": 5, "own": True},
+                             {"url": "https://blog.naver.com/y/2", "domain": "blog.naver.com", "title": "리투오 가격 정리", "count": 4},
+                             {"url": "https://c-clinic.example/pricing", "domain": "c-clinic.example", "title": "C피부과 가격표", "count": 2}]},
+    ]
+    segs = [{"keyword": "re2o", "category": "병원 추천", "n": 5, "citation_rate": 0.2, "recommendation_rate": 0.0, "mention_rate": 0.4},
+            {"keyword": "re2o", "category": "가격·비용", "n": 5, "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.2}]
+    picked = select_competitor_targets(patterns, segments=segs, brand_domains=["re2omyd.com"])
+    rec = [p for p in picked if p["segment"] == "re2o / 병원 추천"]
+    assert rec[0]["url"] == "https://a-clinic.example/re2o" and rec[0]["selection_reason"] == "most_recommended"
+    assert rec[0]["clinic"] == "A피부과" and rec[0]["intent"] == "most_recommended"
+    assert any("B의원" in n for n in rec[0]["segment_notes"])     # 페이지가 없으면 대체 사실을 남긴다
+    cit = [p for p in picked if p["segment"] == "re2o / 가격·비용"]
+    assert cit[0]["url"] == "https://c-clinic.example/pricing"      # 포털·우리 도메인보다 병원 상세 페이지
+    assert cit[0]["selection_reason"] == "most_cited"
+    assert all(p["url"] != "https://re2omyd.com/re2o.html" for p in picked)
+
+    # 추천 병원 페이지를 하나도 못 찾으면, 그 추천을 만든 근거(인용) 페이지로 대체하고 이유를 남긴다
+    only_portal = [{"keyword": "re2o", "category": "병원 추천", "top_competitors": [["A피부과", 3]],
+                    "top_source_urls": [{"url": "https://blog.naver.com/x/1", "domain": "blog.naver.com", "title": "리투오 추천", "count": 2}]}]
+    fb = select_competitor_targets(only_portal, brand_domains=[])
+    assert fb[0]["selection_reason"] == "most_cited_fallback_for_recommendation" and "대체" in fb[0]["note"]
+    assert any("A피부과" in n for n in fb[0]["segment_notes"])
+
+    # 여러 구간은 한 구간 1건씩 돌아가며 채운다(상한 max_total)
+    many = [{"keyword": "k", "category": c, "top_competitors": [],
+             "top_source_urls": [{"url": f"https://c{i}.example/p1", "title": f"C{i}피부과", "count": 2},
+                                 {"url": f"https://c{i}.example/p2", "title": f"C{i}피부과 2", "count": 1}]}
+            for i, c in enumerate(("정보 탐색", "가격·비용", "부작용·주의사항"))]
+    got = select_competitor_targets(many, max_total=4)
+    assert [g["url"] for g in got] == ["https://c0.example/p1", "https://c1.example/p1", "https://c2.example/p1", "https://c0.example/p2"]
+
+
+def test_full_page_structure_fetch(tmp_path):
+    """루트 600자가 아니라 실제 상세 URL의 제목·h1~h4·표·FAQ·본문 전체를 뽑는다(EUC-KR 포함)."""
+    from agents.diagnosis import fetch_competitor_pages, parse_page_structure
+
+    body = "피부 재생을 돕는 고분자 물질이 진피층에 작용합니다. " * 60
+    html = ("<!doctype html><html lang='ko'><head><meta charset='euc-kr'>"
+            "<title>A피부과 리투오(Re2O) 시술 안내</title>"
+            "<meta name='description' content='리투오 원리와 가격, 주의사항'>"
+            "<script>var secret = 'should-not-appear';</script>"
+            '<script type="application/ld+json">{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"리투오는 아픈가요?"}]}</script>'
+            "</head><body><nav><a href='/'>홈</a></nav>"
+            "<header><h1>리투오(Re2O) 시술 안내</h1></header><main>"
+            "<h2>리투오란?</h2><p>" + body + "</p>"
+            "<h2>가격 안내</h2><table><caption>리투오 가격표</caption><tr><th>부위</th><th>가격</th></tr>"
+            "<tr><td>얼굴 전체</td><td>30만원대</td></tr></table>"
+            "<h3>시술 과정</h3><ol><li>상담 및 피부 진단</li><li>마취 크림 도포</li></ol>"
+            "<h4>주의사항</h4><ul><li>시술 후 24시간 세안 금지</li></ul>"
+            "<dl><dt>몇 회 받아야 하나요?</dt><dd>3회 이상 권장합니다.</dd></dl>"
+            "<img src='a.jpg' alt='시술 장면'><img src='b.jpg'>"
+            "</main><footer>상호명 A피부과 | 개인정보처리방침</footer><aside>광고 배너</aside></body></html>")
+
+    page = parse_page_structure(html, "https://a-clinic.example/re2o")
+    assert page["title"].startswith("A피부과 리투오") and page["domain"] == "a-clinic.example"
+    assert [h["text"] for h in page["headings"]] == ["리투오(Re2O) 시술 안내", "리투오란?", "가격 안내", "시술 과정", "주의사항"]
+    assert len(page["text"]) > 600 and page["stats"]["text_length"] > 1500        # 예전 600자 절단이 아니다
+    assert len(page["text"]) == page["stats"]["text_length"]                      # 기본 상한(8,000자) 안에서는 전문
+    assert len(parse_page_structure(html, "", max_text=700)["text"]) == 700       # 상한은 조절 가능
+    assert "secret" not in page["text"] and "개인정보" not in page["text"] and "광고" not in page["text"]
+    assert page["blocks"]["tables"][0]["caption"] == "리투오 가격표" and page["blocks"]["tables"][0]["sample"][1] == ["얼굴 전체", "30만원대"]
+    assert "몇 회 받아야 하나요?" in page["blocks"]["faq"]["questions"]
+    assert "리투오는 아픈가요?" in page["blocks"]["faq"]["questions"] and "FAQPage" in page["blocks"]["jsonld_types"]
+    assert page["blocks"]["lists"]["n_items"] == 3 and page["blocks"]["images"] == {"n": 2, "missing_alt": 1}
+
+    patterns = [{"keyword": "re2o", "category": "병원 추천", "top_competitors": [["A피부과", 3]],
+                 "top_source_urls": [{"url": "https://a-clinic.example/re2o", "domain": "a-clinic.example",
+                                     "title": "A피부과 리투오", "count": 3, "questions": ["리투오 잘하는 피부과 추천해 줘"]},
+                                    {"url": "https://down.example/re2o", "domain": "down.example", "title": "A피부과", "count": 1}]}]
+    calls = []
+
+    def fetcher(url, timeout=6):  # EUC-KR 바이트 + 접속 실패 1건
+        calls.append(url)
+        if "down.example" in url:
+            raise TimeoutError("timeout")
+        return html.encode("cp949"), "euc-kr"
+
+    pages = fetch_competitor_pages(patterns, exclude_domains=["re2omyd.com"], fetcher=fetcher)
+    assert calls[0] == "https://a-clinic.example/re2o"                      # 상세 URL(루트 아님)
+    assert len(pages) == 1 and pages[0]["url"] == "https://a-clinic.example/re2o"  # 실패한 페이지는 건너뜀
+    assert pages[0]["segment"] == "re2o / 병원 추천" and pages[0]["selection_reason"] == "most_recommended"
+    assert pages[0]["title"].startswith("A피부과") and len(pages[0]["text"]) > 600
+    assert pages[0]["questions"] == ["리투오 잘하는 피부과 추천해 줘"]     # 어떤 질문에 인용됐는지 함께 넘긴다
+
+    # 네이버 블로그는 프레임 껍데기 대신 모바일 본문 주소로 읽되, 인용 URL 자체는 그대로 둔다
+    blog = [{"keyword": "re2o", "category": "부작용·주의사항", "top_competitors": [],
+             "top_source_urls": [{"url": "https://blog.naver.com/PostView.naver?blogId=abc123&logNo=224110454549",
+                                  "domain": "blog.naver.com", "title": "리투오 후기", "count": 2}]}]
+    seen = []
+
+    def blog_fetcher(url, timeout=6):
+        seen.append(url)
+        return html.encode("utf-8"), "utf-8"
+
+    bpages = fetch_competitor_pages(blog, fetcher=blog_fetcher)
+    assert seen == ["https://m.blog.naver.com/abc123/224110454549"]
+    assert bpages[0]["url"] == "https://blog.naver.com/PostView.naver?blogId=abc123&logNo=224110454549"
+    assert bpages[0]["read_url"] == "https://m.blog.naver.com/abc123/224110454549"
+
+    # 우리 페이지도 같은 형식으로 파싱해 경쟁 페이지와 나란히 비교한다
+    from agents.diagnosis import own_page_structures
+
+    class FakeRepo:
+        def read(self, f):
+            return html if f == "re2o.html" else None
+
+    own = own_page_structures(FakeRepo(), {"editable_pages": ["re2o.html", "index.html"],
+                                           "homepage_url": "https://re2omyd.com"})
+    assert len(own) == 1 and own[0]["file"] == "re2o.html" and own[0]["url"] == "https://re2omyd.com/re2o.html"
+    assert len(own[0]["text"]) > 600 and own[0]["headings"][1]["text"] == "리투오란?"
+    assert own_page_structures(None, {"editable_pages": ["re2o.html"]}) == []
+
+
 # ---------------- 브라우저 채널 · 자동화 표시 제거 ----------------
 class _FakeChromium:
     def __init__(self, missing=()):
