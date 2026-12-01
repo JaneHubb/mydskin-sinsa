@@ -2,7 +2,12 @@
 
 ChatGPT가 피부과 질문에 답할 때 **마이디피부과 신사점**을 더 자주 **출처로 인용**하고 **추천**하도록, 홈페이지를 매주 자동으로 점검·수정·반영하는 프로젝트입니다.
 
-대상 사이트는 `re2omyd.com`과 `mydskin.co.kr/sinsa/` 두 곳입니다.
+대상 사이트는 두 곳입니다. 프로그램 안에서는 아래 이름으로 부릅니다.
+
+| 이름 | 주소 | 주제 |
+| --- | --- | --- |
+| `re2omyd` | `re2omyd.com` | 리투오(Re2O) |
+| `skin-botox` | `mydskin.co.kr/sinsa/` | 스킨보톡스 |
 
 ![전체 자동화 구조](docs/architecture_flow.jpg)
 
@@ -35,17 +40,10 @@ cd ~/rejuvenor-geo && conda activate geo
 | 최신 코드 받기 | `git pull` |
 | **미리보기** — 무엇을 고칠지만 보기 (홈페이지는 그대로) | `python run.py weekly --target all --dry-run` |
 | **실제 반영** — 검수 통과 시 홈페이지에 반영 | `python run.py weekly --target all` |
-| **한 사이트만** — re2omyd 만 | `python run.py weekly --target re2omyd` |
-| **한 사이트만** — 신사점만 | `python run.py weekly --target sinsa` |
-| 대시보드 만들고 바로 열기 | `python run.py dashboard && open reports/dashboard/index.html` |
-| 집계·업로드까지 한 번에 (매일 23:30 자동 실행과 같은 일) | `python run.py daily` |
+| 대시보드 새로 만들기 | `python run.py dashboard` |
 | 자동 수집이 잘 도는지 확인 | `tail -n 40 logs/collect.log` |
 
 처음이거나 코드를 바꾼 직후라면 **미리보기를 먼저** 돌려 보세요. 홈페이지에 아무것도 반영되지 않아 안전합니다.
-
-`--target` 자리에는 `all`·`re2omyd`·`sinsa` 중 하나를 넣습니다. 어느 명령에든 `--dry-run`을 붙이면 미리보기만 하고, 고칠 내용은 `reports/dry_run/<사이트>/`에 남습니다.
-
-`python run.py dashboard`는 `reports/dashboard/index.html`을 다시 그려 브라우저로 엽니다(서버 반영 없음).
 
 ---
 
@@ -55,10 +53,10 @@ cd ~/rejuvenor-geo && conda activate geo
 
 | 순서 | 단계 | 하는 일 | 누가 |
 | --- | --- | --- | --- |
-| 0 | **선정** | 성적이 가장 나쁜 질문을 고르고, 그 질문에서 1등인 다른 페이지를 읽어 옵니다. | 프로그램 |
-| 1 | **플래너** (진단) | 그 질문에 답하려면 무엇이 필요한지 기준을 세우고, 1등 페이지와 우리 페이지를 비교해 부족한 점을 적습니다. | AI |
+| 0 | **선정** | 성적이 가장 나쁜 질문을 고르고, 그 질문의 **담당 페이지**(우리 쪽)와 그 질문에서 1등인 다른 페이지를 정합니다. | 프로그램 |
+| 1 | **플래너** (진단) | 그 질문에 답하려면 무엇이 필요한지 기준을 세우고, 1등 페이지와 담당 페이지를 비교해 부족한 점을 적습니다. | AI |
 | 2 | **웹 서처** | 부족한 점을 메울 사실이 우리에게 없을 때만, 논문·의료 기사·원장님 공식 채널에서 근거를 찾습니다. | AI |
-| 3 | **에디터** (수정) | 고칠 파일 1개를 고르고, 필요한 부분만 조금 고칩니다. | AI |
+| 3 | **에디터** (수정) | 담당 페이지의 필요한 부분만 조금 고칩니다(파일은 프로그램이 정해 줍니다). | AI |
 | 4 | **검수** | 고친 문장 하나하나를 확인된 사실과 대조합니다. 근거 없는 문장이 있으면 반려합니다. | AI + 프로그램 |
 | 5 | **배포** | 검수를 통과한 것만 홈페이지에 올립니다. | 프로그램 |
 
@@ -90,6 +88,11 @@ cd ~/rejuvenor-geo && conda activate geo
 세부 규칙:
 
 - **수정 방향 결정**: 인용률이 0%면 "구조 수정", 인용은 되면 "내용 수정"을 잠정값으로 둡니다. 플래너가 부족한 점을 적은 뒤, 그 유형(내용 쪽 / 구조 쪽)이 많은 쪽으로 최종 결정합니다.
+- **질문별 담당 페이지**: 질문마다 "이 질문의 답이 있어야 하는 페이지"를 하나씩 정해 둡니다(`question_pages.json`). 질문을 만든 뒤 질문 에이전트가 따로 짝지어 주며, 사람이 고치려면 그 줄의 `source`를 `manual`로 바꾸면 됩니다. 매주 프로그램이 이 표에서 담당 페이지를 찾아 그 페이지 하나만 진단·수정합니다.
+- **딱 맞는 페이지가 없을 때**: 가장 가까운 페이지를 담당으로 쓰고, 보고서 "2-5. 새 페이지 제안"에 적습니다. 새 페이지를 만들지는 사람이 정합니다.
+- **사이트 자체가 안 잡힐 때**: 그 키워드의 어느 질문에서도 우리 사이트가 인용·추천·언급되지 않으면, 담당 페이지 대신 메인 페이지·`llms.txt`·`sitemap.xml`을 전체적으로 검토합니다. 그렇게 한 뒤에도 다시 뽑히면 그때는 담당 페이지를 고칩니다.
+- **진단 순서**: 기준마다 "있나 → 어디에 있나 → 얼마나 구체적인가 → 어떤 형태인가 → 어조는 어떤가"를 차례로 봅니다. 홍보성 어조와 주제 밖 내용은 고칠 때 피해야 할 것으로 다룹니다.
+- **자동 반려되는 것**: 사이트 CSS에 없는 클래스, 스타일 없는 표, 너무 긴 문단, 같은 페이지에 이미 있는 내용의 반복, 파일의 30%(최소 4,000자)를 넘는 추가.
 - **웹 서처 실행 조건**: 부족한 점 가운데 "우리에게 없는 사실"이 필요한 항목이 있을 때만 실행합니다.
 - **효과 판정**: 그 카테고리의 테스트가 5회 미만이면 판정을 보류합니다. 같은 수정 기법은 최근 두 번 연속 효과가 없을 때만 다음 주 후보에서 뺍니다.
 - **경쟁 페이지 읽기 실패**: 1등 페이지가 차단 화면이면 3순위까지 내려가 읽을 수 있는 페이지를 씁니다.
@@ -158,7 +161,7 @@ cd ~/rejuvenor-geo && conda activate geo
 
 **질문은 매달 1일에 자동으로 갱신됩니다.** 질문 하나는 "첫 질문 + 이어서 묻는 후속 질문 2개"의 묶음이고, 성적도 이 묶음 단위로 셉니다.
 
-- **직접 질문을 넣고 싶을 때**: [`re2omyd/manual_queries.json`](config/sites/re2omyd/manual_queries.json) 또는 [`sinsa/manual_queries.json`](config/sites/sinsa/manual_queries.json)에 카테고리 아래로 질문 문장을 적습니다. 다음 갱신 때 합쳐지고, 이후 자동으로 지워지지 않습니다.
+- **직접 질문을 넣고 싶을 때**: [`re2omyd/manual_queries.json`](config/sites/re2omyd/manual_queries.json) 또는 [`skin-botox/manual_queries.json`](config/sites/skin-botox/manual_queries.json)에 카테고리 아래로 질문 문장을 적습니다. 다음 갱신 때 합쳐지고, 이후 자동으로 지워지지 않습니다.
 - **카테고리는 바뀌지 않습니다.** 질문만 바뀌므로 대시보드 그래프가 끊기지 않습니다.
 - **갱신 결과**는 `reports/discover/discover_<날짜>.md`에서 볼 수 있습니다. 바뀌기 전 목록은 `config/sites/<사이트>/backups/`에 보관됩니다.
 
@@ -193,6 +196,6 @@ cd ~/rejuvenor-geo && conda activate geo
 ## 9. 그 밖에
 
 - **설정 파일**: [`config/targets.json`](config/targets.json), `.env.example` (카페24 SFTP 포트는 `3822`)
-- **신사점 사이트 최초 설정**: `python run.py onboard --target sinsa --no-deploy`
+- **스킨보톡스 사이트 최초 설정**: `python run.py onboard --target skin-botox --no-deploy`
 - **프로그램 점검**: `pytest tests/test_smoke.py` — 모두 통과하면 정상입니다.
 - **서버로 옮길 때**: [`DEPLOY_SERVER.md`](DEPLOY_SERVER.md)

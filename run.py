@@ -36,7 +36,25 @@ def _targets() -> Targets:
 
 
 def _dirs(site: dict) -> tuple[Path, Path]:
-    return ROOT / site["config_dir"], ROOT / "data" / site["site_id"]
+    cfg, data = ROOT / site["config_dir"], ROOT / "data" / site["site_id"]
+    _stop_if_folders_not_renamed(site, cfg, data)
+    return cfg, data
+
+
+def _stop_if_folders_not_renamed(site: dict, cfg: Path, data: Path) -> None:
+    """사이트 이름을 바꿨는데(`former_ids`) 예전 이름의 폴더가 그대로 남아 있으면 실행을 멈추고 옮기는 명령을 알려 준다.
+
+    그냥 진행하면 새 이름으로 빈 폴더가 만들어져, 그동안 쌓은 수집 기록·설정을 못 읽고 처음부터 다시 쌓게 된다.
+    """
+    moves = []
+    for old in site.get("former_ids") or []:
+        for new_dir, old_dir in ((data, ROOT / "data" / old), (cfg, cfg.parent / old),
+                                 (REPORTS / "weekly" / site["site_id"], REPORTS / "weekly" / old)):
+            if old_dir.exists() and not new_dir.exists():
+                moves.append(f"mv {old_dir.relative_to(ROOT)} {new_dir.relative_to(ROOT)}")
+    if moves:
+        raise SystemExit(f"사이트 이름이 '{site['site_id']}'(으)로 바뀌었는데 예전 이름의 폴더가 남아 있습니다.\n"
+                         f"프로젝트 폴더에서 아래 명령을 먼저 실행하세요:\n  " + "\n  ".join(moves))
 
 
 def _brand(site: dict) -> dict:
