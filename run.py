@@ -42,19 +42,40 @@ def _dirs(site: dict) -> tuple[Path, Path]:
 
 
 def _stop_if_folders_not_renamed(site: dict, cfg: Path, data: Path) -> None:
-    """사이트 이름을 바꿨는데(`former_ids`) 예전 이름의 폴더가 그대로 남아 있으면 실행을 멈추고 옮기는 명령을 알려 준다.
+    """사이트 이름을 바꿨는데(`former_ids`) 예전 이름의 폴더에 아직 파일이 남아 있으면 실행을 멈추고 옮기는 방법을 알려 준다.
 
     그냥 진행하면 새 이름으로 빈 폴더가 만들어져, 그동안 쌓은 수집 기록·설정을 못 읽고 처음부터 다시 쌓게 된다.
+    `git pull` 이 새 이름의 폴더(`config/sites/skin-botox`, `reports/weekly/skin-botox`)를 미리 만들어 두면
+    예전 폴더에 파일이 그대로 있어도 '새 폴더가 없을 때'라는 조건에 걸리지 않으므로,
+    '새 폴더가 있는지'가 아니라 '예전 폴더에 내용이 남아 있는지'를 기준으로 막는다.
     """
-    moves = []
+    moves, merges = [], []
     for old in site.get("former_ids") or []:
-        for new_dir, old_dir in ((data, ROOT / "data" / old), (cfg, cfg.parent / old),
-                                 (REPORTS / "weekly" / site["site_id"], REPORTS / "weekly" / old)):
-            if old_dir.exists() and not new_dir.exists():
-                moves.append(f"mv {old_dir.relative_to(ROOT)} {new_dir.relative_to(ROOT)}")
-    if moves:
-        raise SystemExit(f"사이트 이름이 '{site['site_id']}'(으)로 바뀌었는데 예전 이름의 폴더가 남아 있습니다.\n"
-                         f"프로젝트 폴더에서 아래 명령을 먼저 실행하세요:\n  " + "\n  ".join(moves))
+        targets = ((data, ROOT / "data" / old, "data"),
+                   (cfg, cfg.parent / old, "config"),
+                   (REPORTS / "weekly" / site["site_id"], REPORTS / "weekly" / old, "reports"))
+        for new_dir, old_dir, kind in targets:
+            if not old_dir.is_dir() or not any(old_dir.iterdir()):
+                continue                                # 빈 폴더는 읽을 내용이 없으니 막지 않는다
+            old_rel, new_rel = old_dir.relative_to(ROOT), new_dir.relative_to(ROOT)
+            if not new_dir.exists():
+                moves.append(f"mv {old_rel} {new_rel}")
+            elif kind == "data":
+                merges.append(f"{old_rel} 와 {new_rel} 가 모두 있습니다. 둘 다 지우지 말고 먼저 확인하세요 — "
+                              f"geo.db 가 양쪽에 있을 수 있으니 크기·수정 시각을 비교해 기록이 많은 쪽을 남기고 "
+                              f"나머지는 백업한 뒤 정리하세요.")
+            else:
+                merges.append(f"mv -n {old_rel}/* {new_rel}/ && rmdir {old_rel}"
+                              f"   # 같은 이름의 파일은 mv -n 이 건너뜁니다. rmdir 이 실패하면 남은 파일(숨김 파일 포함)을 직접 비교하세요")
+    if moves or merges:
+        lines = []
+        if moves:
+            lines.append("프로젝트 폴더에서 아래 명령을 먼저 실행하세요:\n  " + "\n  ".join(moves))
+        if merges:
+            lines.append("아래 폴더는 새 이름의 폴더가 이미 있어 그대로 옮길 수 없습니다(예전 폴더를 새 폴더 안에 넣지 마세요):\n  "
+                         + "\n  ".join(merges))
+        raise SystemExit(f"사이트 이름이 '{site['site_id']}'(으)로 바뀌었는데 예전 이름의 폴더에 파일이 남아 있습니다.\n"
+                         + "\n".join(lines))
 
 
 def _brand(site: dict) -> dict:

@@ -3535,7 +3535,7 @@ def test_followups_come_from_what_was_actually_asked(tmp_path):
 
 
 def test_renamed_site_stops_until_old_folders_are_moved(tmp_path, monkeypatch):
-    """사이트 이름을 바꾼 뒤 예전 이름의 폴더가 남아 있으면, 빈 폴더로 새로 시작하지 않고 옮기는 명령을 알려 주며 멈춘다."""
+    """사이트 이름을 바꾼 뒤 예전 이름의 폴더에 기록이 남아 있으면, 빈 폴더로 새로 시작하지 않고 옮기는 명령을 알려 주며 멈춘다."""
     import run
     from collector.targets import Targets
 
@@ -3545,10 +3545,63 @@ def test_renamed_site_stops_until_old_folders_are_moved(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "REPORTS", tmp_path / "reports")
     site = T.site("skin-botox")
     (tmp_path / "data" / "sinsa").mkdir(parents=True)                 # 예전 이름의 수집 기록만 있는 상태
+    (tmp_path / "data" / "sinsa" / "geo.db").write_text("운영 기록", encoding="utf-8")
     with pytest.raises(SystemExit) as stop:
         run._dirs(site)
     assert "mv data/sinsa data/skin-botox" in str(stop.value)
     (tmp_path / "data" / "sinsa").rename(tmp_path / "data" / "skin-botox")   # 옮기고 나면 정상 진행
+    cfg, data = run._dirs(site)
+    assert data == tmp_path / "data" / "skin-botox" and cfg == tmp_path / "config" / "sites" / "skin-botox"
+
+
+def test_renamed_site_stops_even_when_new_folders_already_exist(tmp_path, monkeypatch):
+    """`git pull` 이 새 이름의 폴더를 미리 만들어 둔 상태 — 예전 폴더에 파일이 남아 있으면 한 파일도 빠뜨리지 않고 멈춘다.
+
+    이때 예전 폴더를 새 폴더 안에 넣는 명령을 알려 주면 안 되고, 내용을 합치거나 직접 확인하라고 알려 줘야 한다.
+    """
+    import run
+    from collector.targets import Targets
+
+    site = Targets.load(ROOT / "config" / "targets.json").site("skin-botox")
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    monkeypatch.setattr(run, "REPORTS", tmp_path / "reports")
+    # git pull 이 만들어 둔 새 이름의 폴더
+    (tmp_path / "config" / "sites" / "skin-botox").mkdir(parents=True)
+    (tmp_path / "reports" / "weekly" / "skin-botox").mkdir(parents=True)
+    (tmp_path / "data" / "skin-botox").mkdir(parents=True)
+    (tmp_path / "data" / "skin-botox" / "geo.db").write_text("pull", encoding="utf-8")
+    # 예전 이름의 폴더에 그동안 쌓인 기록이 남아 있는 상태
+    (tmp_path / "config" / "sites" / "sinsa").mkdir(parents=True)
+    (tmp_path / "config" / "sites" / "sinsa" / "settings.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "reports" / "weekly" / "sinsa").mkdir(parents=True)
+    (tmp_path / "reports" / "weekly" / "sinsa" / "2026-11-25.md").write_text("보고서", encoding="utf-8")
+    (tmp_path / "data" / "sinsa").mkdir(parents=True)
+    (tmp_path / "data" / "sinsa" / "geo.db").write_text("운영 기록", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as stop:
+        run._dirs(site)
+    message = str(stop.value)
+    # config·reports 는 같은 이름의 파일을 덮어쓰지 않는 합치기 명령을 알려 준다
+    assert "mv -n config/sites/sinsa/* config/sites/skin-botox/ && rmdir config/sites/sinsa" in message
+    assert "mv -n reports/weekly/sinsa/* reports/weekly/skin-botox/ && rmdir reports/weekly/sinsa" in message
+    # data 는 geo.db 가 양쪽에 있을 수 있으니 명령을 주지 않고 직접 확인하라고 한다
+    assert "geo.db" in message and "data/sinsa" in message and "data/skin-botox" in message
+    # 예전 폴더를 새 폴더 안에 넣는(한 단계 깊어지는) 명령은 절대 알려 주지 않는다
+    assert "data/skin-botox/sinsa" not in message
+    assert "config/sites/skin-botox/sinsa" not in message
+    assert "reports/weekly/skin-botox/sinsa" not in message
+
+
+def test_renamed_site_allows_empty_old_folders(tmp_path, monkeypatch):
+    """예전 이름의 폴더가 비어 있으면 읽을 기록이 없으므로 막지 않고 그대로 진행한다."""
+    import run
+    from collector.targets import Targets
+
+    site = Targets.load(ROOT / "config" / "targets.json").site("skin-botox")
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    monkeypatch.setattr(run, "REPORTS", tmp_path / "reports")
+    for path in ("data/sinsa", "config/sites/sinsa", "reports/weekly/sinsa"):
+        (tmp_path / path).mkdir(parents=True)
     cfg, data = run._dirs(site)
     assert data == tmp_path / "data" / "skin-botox" and cfg == tmp_path / "config" / "sites" / "skin-botox"
 
