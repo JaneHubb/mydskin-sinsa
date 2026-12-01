@@ -16,7 +16,7 @@ from collector.daily_sync import run_daily
 from collector.gpt_runner import KST, GptRunner, collect_once, pick_unit
 from deploy.git_repo import GitRepo
 from deploy.http import Response
-from deploy.publisher import ProtectedFileError, Publisher
+from deploy.publisher import ProtectedFileError, Publisher, PublishResult
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://mydcompany.cafe24.com/sinsa/"
@@ -1896,3 +1896,317 @@ def test_dashboard_without_discover_data_shows_empty_state(tmp_path):
     out = run_daily(config_dir=cfg, data_dir=data, reports_dir=tmp_path / "reports", upload=False, sample=True)
     html = Path(out["dashboard"]).read_text(encoding="utf-8")
     assert '"discover": []' in html and 'id="discover"' in html
+
+
+# ---------------- 주간 사이클 개편: 공략 카테고리 선확정 · 1등 경쟁 페이지만 · 보고서 3부 · 효율/닫힌 피드백 ----------------
+PRICING_URL = "https://a-clinic.example/re2o-pricing"
+SIDE_EFFECT_URL = "https://b-clinic.example/re2o-side-effects"
+INFO_URL = "https://c-clinic.example/re2o-info"
+
+COMPETITOR_HTML = (
+    "<!doctype html><html lang='ko'><head><title>A피부과 리투오 가격 안내</title></head><body><main>"
+    "<h1>리투오(Re2O) 가격 안내</h1><h2>리투오 가격은 얼마인가요?</h2><p>부위와 횟수에 따라 상담 후 안내합니다.</p>"
+    "<table><caption>리투오 가격표</caption><tr><th>부위</th><th>가격</th></tr>"
+    "<tr><td>얼굴</td><td>상담 후 안내</td></tr></table>"
+    "<h2>자주 묻는 질문</h2><dl><dt>리투오는 아픈가요?</dt><dd>마취 후 진행합니다.</dd></dl>"
+    "</main></body></html>"
+)
+
+WEEKLY_SUMMARY = [
+    {"keyword": "re2o", "category": "가격·비용", "n": 8, "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.125},
+    {"keyword": "re2o", "category": "부작용·주의사항", "n": 3, "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.0},
+    {"keyword": "re2o", "category": "정보 탐색", "n": 2, "citation_rate": 0.5, "recommendation_rate": 0.5, "mention_rate": 1.0},
+]
+WEEKLY_PATTERNS = [
+    {"keyword": "re2o", "category": "가격·비용", "top_competitors": [],
+     "top_source_urls": [{"url": PRICING_URL, "title": "A피부과 리투오 가격", "count": 4}]},
+    {"keyword": "re2o", "category": "부작용·주의사항", "top_competitors": [],
+     "top_source_urls": [{"url": SIDE_EFFECT_URL, "title": "B의원 리투오 부작용", "count": 3}]},
+    {"keyword": "re2o", "category": "정보 탐색", "top_competitors": [],
+     "top_source_urls": [{"url": INFO_URL, "title": "C피부과 리투오 정보", "count": 2}]},
+]
+WEEKLY_WEAKNESSES = [
+    {"keyword": "re2o", "category": "가격·비용", "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.125,
+     "cause_type": "geo_index", "competitor_gap_summary": "경쟁 페이지는 가격 안내 표·FAQ를 제공"},
+    {"keyword": "re2o", "category": "부작용·주의사항", "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.0,
+     "cause_type": "geo_index", "competitor_gap_summary": "주의사항 섹션 없음"},
+    {"keyword": "re2o", "category": "정보 탐색", "citation_rate": 0.5, "recommendation_rate": 0.5, "mention_rate": 1.0,
+     "cause_type": "content_gap", "competitor_gap_summary": "설명 문단이 짧음"},
+]
+
+
+class _WeeklyRepo:
+    """주간 사이클용 최소 레포(read 만)."""
+
+    def __init__(self):
+        self.files = {"index.html": INDEX}
+
+    def read(self, f):
+        return self.files.get(f)
+
+
+class FakePublisher:
+    """Publisher 대역: 실제 git/SFTP 없이 배포 결과만 돌려준다."""
+
+    def __init__(self, mode="git", ok=True, commit="deadbeef"):
+        self.mode, self.ok, self.commit = mode, ok, commit
+        self.files: dict[str, str] | None = None
+
+    def publish(self, files, message):
+        self.files = dict(files)
+        return PublishResult(mode=self.mode, commit=self.commit if self.mode != "dry_run" else None,
+                             pushed=self.mode != "dry_run", ok=self.ok)
+
+
+def _weekly_config(tmp_path):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "site_profile.json").write_text(json.dumps({
+        "brand": "리주비놀", "keywords": ["re2o"], "homepage_url": BASE,
+        "editable_pages": ["index.html"], "focus_pages": ["index.html"],
+        "protected_files": ["CNAME"], "geo_files": [], "brand_domains": ["re2omyd.com"]}, ensure_ascii=False),
+        encoding="utf-8")
+    (cfg / "brand_facts.json").write_text(json.dumps({"facts": [
+        {"fact_id": "F001", "type": "hours", "key": "weekday", "value": "10:00 - 19:00", "conflict": False}]},
+        ensure_ascii=False), encoding="utf-8")
+    (cfg / "edit_rules.json").write_text(json.dumps(DEFAULT_EDIT_RULES, ensure_ascii=False), encoding="utf-8")
+    return cfg
+
+
+def _weekly_llm(plan, gate=None, strategy=None, extra=None):
+    patch = strategy or _patch("진료시간 평일 10:00 - 19:00")
+    return MockLLM({
+        "diagnosis": {"weaknesses": WEEKLY_WEAKNESSES},
+        "orchestrator_planning": {"priority_targets": plan},
+        "strategy_html": patch,
+        "strategy_content": patch,
+        "orchestrator_gatekeeper": gate or {"decision": "PASS", "violations": []},
+        **(extra or {}),
+    })
+
+
+def test_competitor_page_read_only_for_selected_category(tmp_path, capsys):
+    """경쟁 페이지는 진단이 고른 '이번 주 공략 구간' 1곳의 1등 페이지 1건만 읽는다(다른 카테고리는 요청조차 안 함)."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    fetched: list[str] = []
+
+    def fetcher(url, timeout=6):
+        fetched.append(url)
+        return COMPETITOR_HTML.encode("utf-8"), "utf-8"
+
+    llm = _weekly_llm([{"file": "index.html", "goal": "가격 안내 표·FAQ로 인용 근거 보강",
+                        "allowed_fact_ids": ["F001"], "strategy_type": "html"}])
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS), page_fetcher=fetcher)
+    r = pipe.weekly_cycle([])
+
+    # 인용률·추천률 0% 동률 → 표본이 가장 큰(질문이 많은) 가격·비용을 이번 주 공략 구간으로
+    assert (r["target"]["keyword"], r["target"]["category"]) == ("re2o", "가격·비용")
+    assert "표본 8세션" in r["target"]["rationale"] and "동률" in r["target"]["rationale"]
+    # 그 구간의 1등 URL 하나만 읽는다
+    assert fetched == [PRICING_URL]
+    assert [p["url"] for p in r["competitor_pages"]] == [PRICING_URL]
+    assert r["competitor_pages"][0]["segment"] == "re2o / 가격·비용"
+    assert not any(u in fetched for u in (SIDE_EFFECT_URL, INFO_URL))
+
+    # 플래너: 공략 구간 + 그 구간 약점만 + 1등 페이지 구조
+    plan_call = json.loads(llm.calls_for("orchestrator_planning")[0]["messages"][0]["content"])
+    assert plan_call["target"]["category"] == "가격·비용"
+    assert [w["category"] for w in plan_call["weaknesses"]] == ["가격·비용"]
+    brief = plan_call["competitor_pages"][0]
+    assert brief["url"] == PRICING_URL
+    assert brief["headings"][:2] == ["리투오(Re2O) 가격 안내", "리투오 가격은 얼마인가요?"]
+
+    # 전략가: 2줄 요약이 아니라 1등 페이지의 실제 구조(소제목·표·FAQ·본문 앞부분)를 직접 받는다
+    strat = json.loads(llm.calls_for("strategy_html")[0]["messages"][0]["content"])
+    page = strat["competitor_pages"][0]
+    assert page["url"] == PRICING_URL and "부위와 횟수에 따라 상담 후 안내" in page["text_head"]
+    assert page["blocks"]["tables"][0]["caption"] == "리투오 가격표"
+    assert "리투오는 아픈가요?" in page["blocks"]["faq"]["questions"]
+    assert page["stats"]["tables"] == 1 and page["stats"]["faq_questions"] == 1
+
+    # html 모드뿐이면 외부 근거 검색(논문·기사)은 건너뛴다 — 시간·구독 사용량 절약
+    assert r["evidence_skipped"] is True and llm.calls_for("evidence_research") == []
+    assert "html 모드 전용 → 외부 근거 검색 생략" in capsys.readouterr().out
+
+
+def test_weekly_report_has_three_sections_and_gate_feedback(tmp_path):
+    """보고서는 1) 성적표 2) 진단·경쟁 비교·수정·검수(2-1~2-4) 3) 배포 기록 순서를 항상 지킨다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    llm = _weekly_llm([{"file": "index.html", "goal": "가격 안내 표·FAQ로 인용 근거 보강",
+                        "allowed_fact_ids": ["F001"], "strategy_type": "html"}],
+                      gate=[{"decision": "FAIL", "violations": [
+                                {"file": "index.html", "claim": "가격 안내", "reason": "F001 값(10:00 - 19:00)과 불일치"}]},
+                            {"decision": "PASS", "violations": []}],
+                      strategy=_patch("진료시간 평일 10:00 - 19:00"))
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+
+    assert r["status"] == "published" and r["decision"] == "PASS" and r["rejections"] == 1
+    # 1) 성적표 — 키워드/카테고리/인용률/추천률/진단 원인
+    assert "## 1. 현재 성적표" in md
+    assert "| 키워드 | 카테고리 | 인용률 | 추천률 | 진단 원인 |" in md
+    assert "| ▶ re2o | 가격·비용 | 0.0% | 0.0% | 검색·인용 노출 부족 |" in md
+    assert "| re2o | 정보 탐색 | 50.0% | 50.0% | 추천 근거 내용 부족 |" in md
+    # 2-1) 진단 모델 — 고른 카테고리와 이유
+    assert "### 2-1. 진단 모델" in md and "**공략 구간**: `re2o / 가격·비용`" in md
+    assert "**이유**:" in md and "표본 8세션" in md and "**진단 원인**: 검색·인용 노출 부족" in md
+    # 2-2) 분석한 경쟁 페이지 — 제목·URL·선정 사유·구조
+    assert "### 2-2. 분석한 경쟁 페이지" in md
+    assert "A피부과 리투오 가격 안내" in md and PRICING_URL in md
+    assert "인용형 구간 · 가장 많이 인용된 1등 페이지" in md
+    assert "소제목 3 · 표 1 · FAQ 1 · 본문" in md
+    # 2-3) 수정 모델 — 모드·파일·패치 근거
+    assert "### 2-3. 수정 모델" in md and "구조·태그 보강(`html`)" in md and "`index.html`" in md
+    assert "이미지 텍스트를 alt로 제공" in md
+    assert "공략 목표(경쟁 페이지 대비 메울 격차): 가격 안내 표·FAQ로 인용 근거 보강" in md
+    # 2-4) 검수 모델 — 판정과 실제 반려 사유
+    assert "### 2-4. 검수 모델" in md and "**판정**: PASS (반려 1회)" in md
+    assert "1차: 반려 — `index.html` F001 값(10:00 - 19:00)과 불일치" in md
+    assert "2차: 통과 — 지적 사항 없음" in md
+    # 3) 배포 기록 — 커밋·성공 여부
+    assert "## 3. 배포 기록" in md and "커밋 `deadbeef` · 배포 성공 `True`" in md
+    # 대시보드가 읽는 것은 같은 파일이다(별도 렌더링 없음)
+    assert "## 부록" not in md
+
+
+def test_missing_competitor_url_is_recorded_without_fallback(tmp_path):
+    """공략 구간에 쓸 수 있는 경쟁 URL이 없으면 다른 카테고리로 대체하지 않고 그 사실을 남긴다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    summary = [{"keyword": "re2o", "category": "가격·비용", "n": 9, "citation_rate": 0.0, "recommendation_rate": 0.0,
+                "mention_rate": 0.0},
+               {"keyword": "re2o", "category": "정보 탐색", "n": 2, "citation_rate": 0.5, "recommendation_rate": 0.5,
+                "mention_rate": 1.0}]
+    patterns = [{"keyword": "re2o", "category": "가격·비용", "top_competitors": [],
+                 "top_source_urls": [{"url": "https://re2omyd.com/re2o.html", "title": "리투오", "count": 5, "own": True}]},
+                {"keyword": "re2o", "category": "정보 탐색", "top_competitors": [],
+                 "top_source_urls": [{"url": INFO_URL, "title": "C피부과 리투오 정보", "count": 2}]}]
+    fetched: list[str] = []
+    weaknesses = [w for w in WEEKLY_WEAKNESSES if w["category"] in ("가격·비용", "정보 탐색")]
+    llm = MockLLM({"diagnosis": {"weaknesses": weaknesses},
+                   "orchestrator_planning": {"priority_targets": [
+                       {"file": "index.html", "goal": "가격 안내 보강", "allowed_fact_ids": ["F001"],
+                        "strategy_type": "html"}]},
+                   "strategy_html": _patch("진료시간 평일 10:00 - 19:00"),
+                   "orchestrator_gatekeeper": {"decision": "PASS", "violations": []}})
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (summary, patterns),
+                       page_fetcher=lambda url, timeout=6: fetched.append(url) or (COMPETITOR_HTML.encode(), "utf-8"))
+    r = pipe.weekly_cycle([])
+
+    assert r["target"]["category"] == "가격·비용"
+    assert fetched == [] and r["competitor_pages"] == []      # 다른 카테고리 페이지로 대체하지 않는다
+    assert "경쟁 URL 없음" in r["competitor_note"] and "우리 도메인" in r["competitor_note"]
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert "**경쟁 페이지 없음**:" in md and "다른 카테고리 페이지로 대체하지 않고" in md
+
+
+def test_evidence_runs_only_when_a_content_target_exists(tmp_path, capsys):
+    """content 모드 대상이 하나라도 있으면 근거 수집은 그대로 돌고, E 팩트가 허용 목록에 붙는다."""
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    llm = _weekly_llm([{"file": "index.html", "goal": "공식 채널 근거로 시술 설명 보강",
+                        "allowed_fact_ids": ["F001"], "strategy_type": "content"}],
+                      strategy=_patch("진료시간 평일 10:00 - 19:00"),
+                      extra={"evidence_research": {"evidences": [{
+                          "fact_id": "E001", "type": "treatment", "key": "official_youtube",
+                          "value": "리투오 시술 설명 영상", "source": "https://www.youtube.com/@Re2OBBA",
+                          "source_quote": "리투오 시술 과정을 설명합니다", "source_kind": "official_youtube"}]}})
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+
+    assert r["evidence_skipped"] is False and len(llm.calls_for("evidence_research")) == 1
+    assert "html 모드 전용 → 외부 근거 검색 생략" not in capsys.readouterr().out
+    strat = json.loads(llm.calls_for("strategy_content")[0]["messages"][0]["content"])
+    assert {f["fact_id"] for f in strat["brand_facts"]} >= {"F001", "E001"}   # E 팩트가 컨텐츠 대상에 붙는다
+    assert strat["competitor_pages"][0]["url"] == PRICING_URL
+
+
+def test_previous_cycle_feedback_is_passed_and_cools_the_same_category(tmp_path):
+    """직전 배포 사이클의 전/후 지표를 진단·플래너에 넘기고, 변화 없는 구간은 다음 순위로 미룬다."""
+    from agents.pipeline import previous_cycle_result, previous_cycle_targets
+
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    traces.mkdir()
+    prev = {"status": "published", "target": {"keyword": "re2o", "category": "가격·비용"},
+            "diagnosis": {"weaknesses": [{"keyword": "re2o", "category": "가격·비용", "citation_rate": 0.0,
+                                          "recommendation_rate": 0.0, "mention_rate": 0.0, "cause_type": "geo_index",
+                                          "competitor_gap_summary": ""}]},
+            "plan": {"priority_targets": [{"file": "index.html", "goal": "g", "allowed_fact_ids": [],
+                                           "strategy_type": "html"}]},
+            "decision": "PASS", "rejections": 0}
+    (traces / "cycle_20261124_030000.json").write_text(json.dumps(prev, ensure_ascii=False), encoding="utf-8")
+
+    # 단위: 지난 사이클 요약 (이번 주 표본에서 그 구간은 여전히 0%·0%)
+    past = previous_cycle_result(traces, WEEKLY_SUMMARY, now=datetime(2026, 12, 1, 3, 0, tzinfo=KST))
+    assert past["effect"] == "flat" and past["strategy_type"] == "html" and past["files"] == ["index.html"]
+    assert past["days_ago"] == 7 and past["before"]["citation_rate"] == 0.0
+    assert "변화 없음" in past["summary"] and "다른 모드" in past["summary"]
+
+    llm = _weekly_llm([{"file": "index.html", "goal": "주의사항 섹션·FAQ 보강",
+                        "allowed_fact_ids": ["F001"], "strategy_type": "html"}])
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=_WeeklyRepo(), publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (WEEKLY_SUMMARY, WEEKLY_PATTERNS),
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+
+    # 지난주 공략한 가격·비용(0%·0%)은 동률에서 뒤로 밀리고, 아직 공략 안 한 부작용·주의사항이 이번 주 대상
+    assert r["target"]["category"] == "부작용·주의사항"
+    assert "최근 사이클에서 공략한 기록 없음" in r["target"]["rationale"]
+    assert "가격·비용" in [x["category"] for x in previous_cycle_targets(traces)]  # 이번 실행 기록도 함께 남는다
+    assert r["previous_cycle"]["effect"] == "flat"
+
+    diag_call = json.loads(llm.calls_for("diagnosis")[0]["messages"][0]["content"])
+    assert diag_call["previous_cycle"]["effect"] == "flat"                # 진단이 지난주 효과를 본다
+    plan_call = json.loads(llm.calls_for("orchestrator_planning")[0]["messages"][0]["content"])
+    assert plan_call["previous_cycle"]["strategy_type"] == "html"          # 플래너도 모드·파일을 안다
+    md = Path(r["report_path"]).read_text(encoding="utf-8")
+    assert "**지난주 변경 효과(닫힌 피드백)**:" in md and "변화 없음" in md
+
+
+def test_target_segment_selection_rules():
+    """공략 구간 선정: 사실 불일치 → 낮은 인용률/추천률 → 미공략 구간 → 표본 큰 구간 순."""
+    from agents.diagnosis import select_target_segment
+
+    def w(cat, cit, rec, cause="geo_index"):
+        return {"keyword": "re2o", "category": cat, "citation_rate": cit, "recommendation_rate": rec,
+                "mention_rate": 0.0, "cause_type": cause, "competitor_gap_summary": ""}
+
+    summary = [{"keyword": "re2o", "category": c, "n": n, "citation_rate": cit, "recommendation_rate": rec,
+                "mention_rate": 0.0}
+               for c, n, cit, rec in (("가격·비용", 8, 0.0, 0.0), ("부작용·주의사항", 3, 0.0, 0.0), ("정보 탐색", 2, 0.4, 0.1))]
+    t = select_target_segment([w("정보 탐색", 0.4, 0.1, "content_gap"), w("가격·비용", 0.0, 0.0),
+                               w("부작용·주의사항", 0.0, 0.0)], summary=summary)
+    assert t["category"] == "가격·비용" and t["n"] == 8 and "동률" in t["rationale"]
+
+    # 동률이면 최근에 공략한 구간은 뒤로(로테이션)
+    t = select_target_segment([w("가격·비용", 0.0, 0.0), w("부작용·주의사항", 0.0, 0.0)], summary=summary,
+                              previous_cycles=[{"keyword": "re2o", "category": "가격·비용"}])
+    assert t["category"] == "부작용·주의사항" and "공략한 기록 없음" in t["rationale"]
+
+    # 인용률이 같아도 추천률이 낮은 구간이 먼저
+    t = select_target_segment([w("가격·비용", 0.0, 0.3), w("부작용·주의사항", 0.0, 0.0)])
+    assert t["category"] == "부작용·주의사항"
+
+    # 정본 불일치(사실 정합성)는 노출 지표와 무관하게 맨 앞
+    t = select_target_segment([w("가격·비용", 0.0, 0.0), w("사실 정합성(hours)", 0.0, 0.0)])
+    assert t["category"] == "사실 정합성(hours)" and "정본과 다른 사실 표기" in t["rationale"]
+
+    assert select_target_segment([]) is None
+
+
+def test_previous_cycle_result_skips_unpublished_and_missing_target(tmp_path):
+    """배포되지 않은(dry_run/반려) 사이클은 효과 판정에서 빼고, target 이 없는 옛 기록도 건너뛴다."""
+    from agents.pipeline import previous_cycle_result
+
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    (traces / "cycle_20261120_030000.json").write_text(json.dumps(
+        {"status": "published", "diagnosis": {"weaknesses": []}, "plan": {"priority_targets": []}}), encoding="utf-8")
+    (traces / "cycle_20261125_030000.json").write_text(json.dumps(
+        {"status": "dry_run", "target": {"keyword": "re2o", "category": "가격·비용"}}), encoding="utf-8")
+    assert previous_cycle_result(traces, WEEKLY_SUMMARY) is None

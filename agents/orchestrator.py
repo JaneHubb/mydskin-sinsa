@@ -16,18 +16,25 @@ class OrchestratorAgent(BaseAgent):
 
     # ----- 플래닝 모드 -----
     def plan(self, diagnosis: Diagnosis, site_profile: dict, brand_facts: dict,
-             audit_findings: list[dict] | None = None) -> Plan:
+             audit_findings: list[dict] | None = None, target: dict | None = None,
+             competitor_pages: list[dict] | None = None, previous_cycle: dict | None = None) -> Plan:
+        """target: 진단이 고른 이번 주 공략 구간 1개. competitor_pages: 그 구간 1등 경쟁 페이지 구조(축약).
+        previous_cycle: 직전 배포 사이클의 전/후 효과(닫힌 피드백)."""
         facts = brand_facts.get("facts", [])
-        plan: Plan = self._call(
-            {
-                "weaknesses": diagnosis.model_dump()["weaknesses"],
-                "editable_pages": site_profile.get("editable_pages", []) + site_profile.get("doc_files", []),
-                "brand_facts": facts,
-                "audit_findings": audit_findings or [],
-            },
-            name="orchestrator_planning", prompt_file="orchestrator_planning.md", schema=Plan,
-            history=self.planning_history,
-        )
+        payload: dict = {
+            "weaknesses": diagnosis.model_dump()["weaknesses"],
+            "editable_pages": site_profile.get("editable_pages", []) + site_profile.get("doc_files", []),
+            "brand_facts": facts,
+            "audit_findings": audit_findings or [],
+        }
+        if target:
+            payload["target"] = target
+        if competitor_pages:
+            payload["competitor_pages"] = competitor_pages
+        if previous_cycle:
+            payload["previous_cycle"] = previous_cycle
+        plan: Plan = self._call(payload, name="orchestrator_planning", prompt_file="orchestrator_planning.md",
+                                schema=Plan, history=self.planning_history)
         usable = {f["fact_id"] for f in facts if not f.get("conflict")}
         targets = []
         for t in plan.priority_targets:  # 범위 밖 파일·미검증 팩트는 코드로 제거

@@ -1,12 +1,14 @@
-"""경쟁 페이지 전체 분석: 질문 의도별 대상 선정 → 원문 URL 전체 내용·구조 파싱 → 진단.
+"""주간 진단: 성적표로 이번 주 공략 구간 1개를 먼저 정하고 → 그 구간 1등 페이지 원문 구조를 읽어 격차를 잡는다.
 
-두 가지를 분리한다.
-1) 어떤 페이지를 볼지(`select_competitor_targets`): 질문이 인용용(정보·비교·가격·부작용)이면 그 구간에서
-   가장 많이 인용된 피부과/클리닉 상세 페이지를, 추천용(병원 추천)이면 실제로 추천된 병원의 페이지를 고른다.
-   우리 도메인(brand_domains)은 항상 제외하고, 포털·SNS보다 병원 상세 페이지를 먼저 쓴다.
-2) 고른 페이지를 어떻게 읽을지(`fetch_competitor_pages` → `parse_page_structure`): 루트 첫 600자가 아니라
-   실제 상세 URL의 제목·h1~h4 목차(100개)·표(20개)·FAQ(30개)·목록·JSON-LD·본문 전체(기본 30,000자)를 뽑는다.
-   구간마다 대상을 1건으로 좁혀(per_segment=1) "여러 페이지를 얕게"가 아니라 "1등 페이지 하나를 끝까지" 읽는다.
+순서를 둘로 나눈다(예전에는 모든 카테고리 페이지 5건을 먼저 읽었다).
+1) 선택(`select_target_segment`): `summary`·`competitor_patterns`·지난 사이클 기록만으로 이번 주 공략할
+   (keyword, category) **1개**를 정한다 — 사실 불일치 → 낮은 인용률/추천률 → 미공략 구간 → 표본 큰 순.
+   LLM 을 쓰지 않아 재현 가능하고, "왜 이 구간인가"가 근거 문장으로 남는다.
+2) 분석(`segment_targets` → `fetch_competitor_pages(targets=…)` → `parse_page_structure`): 그 구간에서 질문
+   의도(인용형=가장 많이 인용된 페이지 / 추천형=1순위로 추천된 병원 페이지)에 맞는 **1등 페이지 하나를 끝까지**
+   (제목·h1~h4 100개·표 20개·FAQ 30개·본문 30,000자) 읽는다. 그 구간에 쓸 수 있는 URL이 없으면 다른
+   카테고리로 대체하지 않고 사유를 돌린다(보고서에 그대로 적힌다).
+3) 전달(`competitor_page_brief`): 1등 페이지의 구조를 그대로 플래너·전략가 입력으로 넘긴다.
 """
 from __future__ import annotations
 
@@ -176,6 +178,105 @@ def _ranked_clinics(pattern: dict) -> list[tuple[str, int, int, float | None]]:
     return [(str(c), int(n or 0), 0, None) for c, n in (pattern.get("top_competitors") or [])]
 
 
+# 사실 정합성(정본과 다른 표기) 진단 항목의 카테고리 접두어 — 파이프라인이 붙이고 여기서 맨 앞 순서로 알아본다.
+FACT_CATEGORY_PREFIX = "사실 정합성("
+
+
+def _pct(v: float | None) -> str:
+    return f"{float(v or 0) * 100:.1f}%"
+
+
+def select_target_segment(weaknesses: list, summary: list[dict] | None = None, patterns: list[dict] | None = None,
+                        previous_cycles: list[dict] | None = None) -> dict | None:
+    """이번 주에 공략할 **구간 1개**(keyword / category)를 고른다 — LLM 없이 표본·지표·지난 사이클 기록만 쓰는
+    재현 가능한 규칙이다(추측 없이 근거가 남는다).
+
+    우선순위:
+    1. 정본과 다른 사실 표기(`사실 정합성(...)`)는 노출 지표보다 먼저 고친다.
+    2. 인용률 → 추천률이 낮은 구간부터(둘 다 0%처럼 동률이면 아래 규칙으로).
+    3. 동률이면 ① 최근 사이클에서 공략한 적 없는 구간 ② 표본 세션 수가 큰(질문이 많은) 구간 ③ 원래 순서.
+
+    반환: keyword·category·비율·n·cause_type·intent·rationale(고른 이유)·goal(플래너에게 줄 공략 목표).
+    """
+    items = [w.model_dump() if hasattr(w, "model_dump") else dict(w) for w in weaknesses or []]
+    if not items:
+        return None
+    rates = {(s.get("keyword"), s.get("category")): s for s in (summary or [])}
+    pats = {(p.get("keyword"), p.get("category")): p for p in (patterns or [])}
+    seen_at: dict[tuple[str, str], int] = {}  # 최근 공략 주: 1 = 직전 사이클
+    for i, cyc in enumerate(previous_cycles or []):
+        seen_at.setdefault((cyc.get("keyword"), cyc.get("category")), i + 1)
+
+    def key_of(w: dict) -> tuple[str, str]:
+        return (w.get("keyword") or "", w.get("category") or "")
+
+    def is_fact(w: dict) -> bool:
+        return str(w.get("category") or "").startswith(FACT_CATEGORY_PREFIX)
+
+    def n_of(w: dict) -> int:
+        return int((rates.get(key_of(w)) or {}).get("n") or 0)
+
+    ordered = sorted(enumerate(items), key=lambda p: (
+        0 if is_fact(p[1]) else 1,
+        float(p[1].get("citation_rate") or 0),
+        float(p[1].get("recommendation_rate") or 0),
+        seen_at.get(key_of(p[1]), 0),   # 0 = 공략한 적 없음 → 먼저
+        -n_of(p[1]),
+        p[0],
+    ))
+    idx, w = ordered[0]
+    kw, cat = key_of(w)
+    cit, rec = float(w.get("citation_rate") or 0), float(w.get("recommendation_rate") or 0)
+    n = n_of(w)
+    seg = rates.get((kw, cat))
+    pattern = pats.get((kw, cat))
+    intent, intent_basis = classify_intent(cat, seg, pattern)
+
+    bits: list[str] = []
+    if is_fact(w):
+        bits.append("정본과 다른 사실 표기(온보딩 감사)라 노출 지표보다 먼저 고칠 문제")
+    else:
+        same = [x for x in items if float(x.get("citation_rate") or 0) == cit
+                and float(x.get("recommendation_rate") or 0) == rec]
+        if len(same) == len(items) and len(items) > 1:
+            bits.append(f"표본이 있는 {len(items)}개 구간이 모두 인용률 {_pct(cit)}·추천률 {_pct(rec)}로 동률")
+        elif len(same) > 1:
+            bits.append(f"최저 인용률 {_pct(cit)}·추천률 {_pct(rec)}(동률 {len(same)}개 구간)")
+        else:
+            bits.append(f"인용률 {_pct(cit)}·추천률 {_pct(rec)}로 가장 낮음")
+        if seen_at.get((kw, cat)):
+            bits.append(f"최근 {seen_at[(kw, cat)]}번째 전 사이클에서 공략한 구간이라 다음 순위")
+        elif previous_cycles:
+            bits.append("최근 사이클에서 공략한 기록 없음")
+        if n:
+            bits.append(f"표본 {n}세션")
+        ranked = (pattern or {}).get("top_competitors_ranked") or []
+        if intent == "most_recommended" and ranked:
+            top = ranked[0]
+            bits.append(f"이 구간 1등 경쟁 병원 {top.get('clinic')}"
+                        f"({top.get('count')}세션·순위 점수 {top.get('score')}·평균 {top.get('avg_rank')}위)")
+    rationale = " / ".join(bits)
+    return {"keyword": kw, "category": cat, "citation_rate": cit, "recommendation_rate": rec,
+            "mention_rate": float(w.get("mention_rate") or 0), "n": n,
+            "cause_type": w.get("cause_type") or "", "competitor_gap_summary": w.get("competitor_gap_summary") or "",
+            "intent": intent, "intent_basis": intent_basis, "rationale": rationale,
+            "goal": f"{kw} / {cat} 구간(인용률 {_pct(cit)}·추천률 {_pct(rec)})을 이번 주 1순위로 공략"}
+
+
+def segment_targets(pattern: dict, segments: list[dict] | None = None, brand_domains: list[str] | None = None,
+                    per_segment: int = 1) -> tuple[list[dict], list[str]]:
+    """구간(pattern) **1개**에 대한 분석 대상과 선정 메모. 주간 파이프라인이 '이번 주 공략 구간'에만 쓴다.
+
+    반환: (선정된 대상 목록, 메모 목록). 대상이 없으면 메모에 이유(우리 도메인뿐·추천 병원 페이지 미수집 등)가 남는다.
+    """
+    rates = {(s.get("keyword"), s.get("category")): s for s in (segments or [])}
+    chosen, notes = _select_for_segment(pattern, rates.get((pattern.get("keyword"), pattern.get("category"))),
+                                        brand_domains, per_segment)
+    if chosen and notes:
+        chosen[0] = {**chosen[0], "segment_notes": notes}
+    return chosen, notes
+
+
 def select_competitor_targets(patterns: list[dict], segments: list[dict] | None = None,
                               brand_domains: list[str] | None = None,
                               per_segment: int = 1, max_total: int = 5) -> list[dict]:
@@ -186,11 +287,9 @@ def select_competitor_targets(patterns: list[dict], segments: list[dict] | None 
     기본값은 구간당 1건(per_segment=1) — 2등과 나눠 여러 페이지를 얕게 보지 않고, 구간의 1등 페이지 하나를
     끝까지 읽는다. 여러 구간이 있으면 한 구간에 1건씩 돌아가며 max_total(기본 5)을 넘지 않게 채운다.
     """
-    rates = {(s.get("keyword"), s.get("category")): s for s in (segments or [])}
     per_seg: list[list[dict]] = []
     for p in patterns or []:
-        chosen, notes = _select_for_segment(p, rates.get((p.get("keyword"), p.get("category"))),
-                                            brand_domains, per_segment)
+        chosen, notes = segment_targets(p, segments=segments, brand_domains=brand_domains, per_segment=per_segment)
         if chosen and notes:
             chosen[0] = {**chosen[0], "segment_notes": notes}
         per_seg.append(chosen)
@@ -486,15 +585,18 @@ def http_fetch(url: str, timeout: float = 6, max_bytes: int = 900_000) -> tuple[
     return data, charset
 
 
-def fetch_competitor_pages(competitor_patterns: list[dict], exclude_domains: list[str] | None = None,
+def fetch_competitor_pages(competitor_patterns: list[dict] | None = None, exclude_domains: list[str] | None = None,
                            max_sites: int = 5, timeout: float = 6, fetcher=None,
-                           segments: list[dict] | None = None, max_text: int = 30000) -> list[dict]:
+                           segments: list[dict] | None = None, max_text: int = 30000,
+                           targets: list[dict] | None = None) -> list[dict]:
     """질문 의도별로 고른 경쟁사/참고 페이지의 **실제 상세 URL 전체 내용·구조**를 가져온다(실패한 페이지만 건너뜀).
 
     fetcher: 테스트·교체용 (url, timeout=...) -> (bytes, charset|None). 기본은 http_fetch.
+    targets: 이미 고른 대상(주간 파이프라인의 '이번 주 공략 구간' 등). 주면 선정 단계를 건너뛴다.
     """
-    targets = select_competitor_targets(competitor_patterns, segments=segments,
-                                        brand_domains=exclude_domains, max_total=max_sites)
+    if targets is None:
+        targets = select_competitor_targets(competitor_patterns or [], segments=segments,
+                                            brand_domains=exclude_domains, max_total=max_sites)
     fetch = fetcher or http_fetch
     pages: list[dict] = []
     for t in targets:
@@ -520,6 +622,22 @@ def fetch_competitor_pages(competitor_patterns: list[dict], exclude_domains: lis
                       "title": page["title"] or (t.get("title") or ""),
                       **({'read_url': read} if read != url else {})})
     return pages
+
+
+def competitor_page_brief(page: dict, max_text: int = 4000) -> dict:
+    """LLM 입력용 축약본: 구조(소제목·표·FAQ·본문 길이)는 그대로 두고 본문은 앞부분만 넘긴다.
+
+    플래너·전략가가 '이번 주 공략 구간의 1등 페이지'를 직접 보고 고치게 하되, 30,000자 전문을
+    매 호출에 다시 넣어 토큰을 쓰지 않게 한다.
+    """
+    keep = ("segment", "selection_reason", "intent", "intent_basis", "clinic", "note", "url", "domain",
+            "title", "description", "stats", "blocks")
+    brief = {k: page[k] for k in keep if page.get(k) not in (None, "", [], {})}
+    if page.get("headings"):
+        brief["headings"] = [h.get("text") if isinstance(h, dict) else h for h in page["headings"][:40]]
+    if page.get("text"):
+        brief["text_head"] = page["text"][:max_text]
+    return brief
 
 
 def own_page_structures(repo, profile: dict, max_files: int = 4, max_text: int = 2500) -> list[dict]:
@@ -558,6 +676,7 @@ class DiagnosisAgent(BaseAgent):
         competitor_pages: list[dict] | None = None,
         queries_by_segment: dict[str, list[str]] | None = None,
         own_pages: list[dict] | None = None,
+        previous_cycle: dict | None = None,
     ) -> Diagnosis:
         payload: dict = {"summary": summary, "competitor_patterns": competitor_patterns}
         if queries_by_segment:
@@ -566,6 +685,8 @@ class DiagnosisAgent(BaseAgent):
             payload["competitor_pages"] = [{k: v for k, v in p.items() if k != "snippet"} for p in competitor_pages]
         if own_pages:
             payload["own_pages"] = own_pages
+        if previous_cycle:  # 지난주 수정의 전/후 효과 — 같은 각도가 안 통했는지 보고 cause_type을 가른다
+            payload["previous_cycle"] = previous_cycle
         d: Diagnosis = self._call(payload)
         # 수치는 LLM 출력이 아니라 수집 데이터로 덮어쓴다(환각 방지). 표본 없는 구간은 버린다.
         truth = {(s["keyword"], s["category"]): s for s in summary}
@@ -575,3 +696,12 @@ class DiagnosisAgent(BaseAgent):
             if s:
                 kept.append(w.model_copy(update={k: float(s[k]) for k in ("citation_rate", "recommendation_rate", "mention_rate")}))
         return Diagnosis(weaknesses=kept)
+
+    def select_target(self, diagnosis: Diagnosis, summary: list[dict] | None = None,
+                      patterns: list[dict] | None = None, previous_cycles: list[dict] | None = None) -> dict | None:
+        """진단 결과에서 이번 주 공략 구간 **1개**를 정한다(LLM 미사용, `select_target_segment` 규칙).
+
+        경쟁 페이지를 읽기 **전에** 부른다 — 그래야 이번 주 구간의 1등 페이지만 읽는다.
+        """
+        return select_target_segment(diagnosis.weaknesses, summary=summary, patterns=patterns,
+                                     previous_cycles=previous_cycles)

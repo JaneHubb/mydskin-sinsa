@@ -12,6 +12,9 @@
   - `selection_reason` 의미: `most_cited` = 인용형 질문(정보·비교·가격·부작용)에서 가장 많이 인용된 페이지, `most_recommended` = 추천형 질문(병원 추천)에서 실제로 추천된 병원의 페이지, `most_cited_fallback_for_recommendation` = 추천 병원 페이지를 못 찾아 그 추천의 근거로 인용된 페이지로 대체.
   - `title`, `description`, `headings`(h1~h4 목차, 최대 100개), `blocks`(tables·faq·lists·jsonld_types·images), `stats`, `text`(본문 전체, 최대 30,000자). 구간마다 **1등 페이지 하나를 끝까지** 읽은 결과이므로, 본문 후반부(가격표·후기·주의사항·FAQ)까지 근거로 쓴다. 잘려서 판단할 수 없는 부분은 추측하지 말고 그렇다고 밝힌다.
 - `own_pages`: (선택) 우리 페이지의 같은 형식 구조(`file`, `title`, `headings`, `blocks`, `stats`, `text`). 경쟁 페이지와 **같은 항목으로 나란히 비교**하라.
+- `previous_cycle`: (선택, 닫힌 피드백) 직전 배포 사이클에서 공략한 구간(`keyword`/`category`), 쓴 `strategy_type`, 수정 파일, 그리고 그 구간의 그때↔지금 `citation_rate`·`recommendation_rate`(`before`/`current`/`delta`/`effect`). `effect`: `up`(상승) · `flat`(변화 없음) · `down`(하락) · `no_sample`(이번 주 표본 없음).
+
+> 이번 호출에는 `competitor_pages`가 없다 — 경쟁 페이지는 진단이 이번 주 공략 구간을 정한 **뒤에** 그 구간 1건만 읽는다. 그래서 이 단계에서는 `summary`·`competitor_patterns`만으로 `cause_type`과 `competitor_gap_summary`를 쓴다.
 
 ## 작업
 - 지표가 낮은 (keyword, category)만 약점으로 뽑는다. 표본이 없는 구간은 만들지 않는다.
@@ -24,6 +27,7 @@
   - **추천형 질문**(병원 추천 등): `selection_reason = most_recommended` 페이지가 왜 그 병원의 추천 근거가 되는지 본다. 근거로 삼을 것 — 시술 상세(적응증·과정·통증·다운타임·주의사항), 차별점·장비·정품 인증, 신뢰 신호(원장 약력·자격·학회·논문·언론), 지역·접근성·진료시간, 상담·예약 동선, 사례·후기 표현 수준. 우리 페이지에 그중 무엇이 빠졌는지 지목한다.
   - 대체(`most_cited_fallback_for_recommendation`)이거나 `segment_notes`에 "페이지가 수집된 인용 URL에 없음"이 있으면, 그 사실을 먼저 밝히고 수집 데이터(`competitor_patterns`)만으로 판단한다. 없는 페이지를 본 것처럼 쓰지 않는다.
 - 경쟁 페이지와 `own_pages`를 **같은 항목(제목, 소제목 수, 표, FAQ, 본문 길이, 구조화 데이터)** 으로 비교해, 우리에게 빠진 것을 1~3개 고른다. 페이지가 아예 없으면 `queries_by_segment`와 `competitor_patterns`만으로 판단한다.
+- `previous_cycle`이 있으면: `effect`가 `flat`/`down`인 구간은 지난주와 같은 `cause_type`을 그대로 반복하지 말고(같은 처방이 안 들었다), 다른 원인으로 판단되는 근거가 있으면 그렇게 쓰되 근거를 밝힌다. `up`이면 그 방향의 남은 격차를 이어서 짚는다.
 - `competitor_gap_summary`: 위 비교에서 확인된 근거만으로 1~2문장. 가능하면 근거 페이지의 소제목·표·FAQ 이름을 그대로 인용하고, 어떤 페이지(`selection_reason`과 URL)를 봤는지 밝힌다. "페이지 미수집"이면 그렇게 쓴다. 확인되지 않은 수치·효과·순위는 쓰지 않는다.
 
 ## 출력(JSON만)

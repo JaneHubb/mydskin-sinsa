@@ -16,7 +16,13 @@ class StrategyAgent(BaseAgent):
     schema = PatchSet
 
     def run(self, plan: Plan, files: dict[str, str], brand_facts: dict, edit_rules: dict,
-            violations: list[Violation] | None = None) -> PatchSet:
+            violations: list[Violation] | None = None,
+            competitor_pages: list[dict] | None = None) -> PatchSet:
+        """competitor_pages: 이번 주 공략 구간 1등 경쟁 페이지의 구조(소제목·표·FAQ·본문 앞부분).
+
+        `competitor_gap_summary` 두 줄이 아니라 실제 구조를 보고, 그 구성(질문형 소제목·표·FAQ)을
+        우리 페이지에 맞게 재현·보강하게 한다.
+        """
         patches: list[Patch] = []
         for mode, pfile in (("html", "strategy_html.md"), ("content", "strategy_content.md")):
             sub = [t for t in plan.priority_targets if t.strategy_type == mode]
@@ -30,6 +36,8 @@ class StrategyAgent(BaseAgent):
                 "edit_rules": edit_rules,
                 "current_kst_time": datetime.now(_KST).strftime("%Y-%m-%d %H:%M KST"),
             }
+            if competitor_pages:
+                payload["competitor_pages"] = competitor_pages
             if violations:
                 sub_names = set(sub_files)
                 sub_v = [v.model_dump() for v in violations if v.file in sub_names or v.file == "*"]

@@ -8,6 +8,8 @@
 - `brand_facts`: 병원 기본 검증 팩트 + `E001~` 외부 근거(신뢰할 수 있는 논문·의료기사·원장님 공식 4개 채널: 네이버 블로그 `blog.naver.com/mydskin`, YouTube `@Re2OBBA`, Threads `@wilbedoc`, Instagram `@wilbedoc`).
 - `edit_rules`: 금지 규칙, `site_policies`(사용자 수정 제한), GEO 체크리스트.
 - `violations`: (반려 시) 직전 패치의 위반 목록.
+- `competitor_pages`: (선택) 이번 주 공략 구간의 **1등 경쟁 페이지 실제 구조** — `title`, `url`, `stats`(소제목·표·FAQ·본문 길이), `blocks`(표 내용·FAQ 질문·목록·JSON-LD 유형), `headings`(소제목 목록), `text_head`(본문 앞부분).
+  - 쓰는 법: 그 페이지가 **어떤 항목·순서로** 답하는지 보고, 우리 페이지에 빠진 섹션을 `allowed_fact_ids` 범위 안에서 보강한다(질문형 소제목, 비교/가격 안내 문단, 주의사항, FAQ, 구조화 데이터). **문장·수치·가격·효과·후기는 절대 베끼지 않는다** — 팩트는 `brand_facts`의 `allowed_fact_ids`만 쓴다. `text_head`에 없는 의학 정보를 그 페이지에 있었다고 추정해 쓰지 않는다.
 
 ## 규칙
 - `plan`에 있는 파일만 수정한다. 파일당 패치 1개.

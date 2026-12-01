@@ -236,7 +236,8 @@ def main() -> None:
         audit = json.loads((cfg / "audit.json").read_text(encoding="utf-8"))["findings"] if (cfg / "audit.json").exists() else None
         r = pipe.weekly_cycle(audit)
         print(f"=== {site_id} ===")
-        print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "data_window", "publish")},
+        print(json.dumps({k: r.get(k) for k in ("status", "decision", "rejections", "data_samples", "data_window",
+                                                "target", "competitor_pages", "publish")},
                          ensure_ascii=False, indent=2))
 
 

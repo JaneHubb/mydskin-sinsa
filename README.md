@@ -15,15 +15,17 @@ AI(ChatGPT)가 피부과 관련 질문에 답할 때 **마이디피부과 신사
 | **①** | **온보딩** (최초 1회) | 사이트 구조 읽고 수정 범위·팩트·금지규칙 세팅 | [`agents/onboarding.py`](agents/onboarding.py) | - |
 | **②** | **질문 탐색** (월 1회) | 웹 트렌드 + 지난달 GPT 후속 질문으로 기존 질문을 유지·추가·제거 (2달 규칙) | [`agents/query_discovery.py`](agents/query_discovery.py)<br>[`agents/query_tracking.py`](agents/query_tracking.py) | [`query_discovery.md`](agents/prompts/query_discovery.md) |
 | **③** | **자동 측정** (매시) | ChatGPT 브라우저로 질문·수집해 `geo.db` 적재 (모델 0회) | [`collector/gpt_runner.py`](collector/gpt_runner.py)<br>[`collector/storage.py`](collector/storage.py) | - |
-| **④** | **주간 진단** (주 1회) | 최근 7일 인용 URL을 질문 의도(인용형/추천형)에 맞춰 골라 **구간별 1등 페이지 하나를 끝까지**(소제목·표·FAQ·본문 최대 30,000자) 우리 페이지와 비교해 약점 도출 | [`agents/diagnosis.py`](agents/diagnosis.py) | [`diagnosis.md`](agents/prompts/diagnosis.md) |
-| **⬆** | **오케스트레이터 ① 플래닝** | 약점을 보고 수정 파일·허용 팩트·담당(`html` vs `content`) 지정 | [`agents/orchestrator.py`](agents/orchestrator.py) | [`orchestrator_planning.md`](agents/prompts/orchestrator_planning.md) |
+| **④** | **주간 진단** (주 1회) | 성적표(요약·경쟁 패턴·지난 사이클 기록)로 **이번 주 공략 카테고리 1개**를 먼저 정하고, 그 구간의 **1등 페이지 하나만 끝까지**(소제목·표·FAQ·본문 최대 30,000자) 읽어 우리 페이지와 비교해 약점·격차를 도출 (URL이 없으면 다른 카테고리로 대체하지 않고 그 사실을 기록) | [`agents/diagnosis.py`](agents/diagnosis.py) | [`diagnosis.md`](agents/prompts/diagnosis.md) |
+| **⬆** | **오케스트레이터 ① 플래닝** | 공략 구간·1등 경쟁 페이지 구조·직전 사이클 전/후 지표를 보고 수정 파일·허용 팩트·담당(`html` vs `content`) 지정 | [`agents/orchestrator.py`](agents/orchestrator.py) | [`orchestrator_planning.md`](agents/prompts/orchestrator_planning.md) |
 | **➕** | *(플래닝이 `content` 배정 시만)* **외부 근거 수집** | 논문·의료기사·인용 출처·공식 채널 4곳(블로그·유튜브·Threads·인스타) 검색 (`html`만 있으면 생략) | [`agents/evidence.py`](agents/evidence.py) | [`evidence_research.md`](agents/prompts/evidence_research.md) |
-| **⑤** | **주간 수정 (수정 전략)** | HTML 가독성(`html`) 또는 소식창·의료 콘텐츠(`content`) 패치 생성 | [`agents/strategy.py`](agents/strategy.py) | [`strategy_html.md`](agents/prompts/strategy_html.md)<br>[`strategy_content.md`](agents/prompts/strategy_content.md) |
+| **⑤** | **주간 수정 (수정 전략)** | 그 구간 1등 경쟁 페이지의 실제 구조(소제목·표·FAQ)를 받아, HTML 가독성(`html`) 또는 소식창·의료 콘텐츠(`content`) 패치 생성 | [`agents/strategy.py`](agents/strategy.py) | [`strategy_html.md`](agents/prompts/strategy_html.md)<br>[`strategy_content.md`](agents/prompts/strategy_content.md) |
 | **⬆** | **오케스트레이터 ② 검수** | 자기가 짠 계획 모른 채 원본/diff만 보고 과장·허위·비용공개 검사 (`FAIL` 시 최대 2회 반려) | [`agents/orchestrator.py`](agents/orchestrator.py)<br>[`agents/prechecks.py`](agents/prechecks.py) | [`orchestrator_gatekeeper.md`](agents/prompts/orchestrator_gatekeeper.md) |
 | **⑥** | **홈페이지 수정 반영** (`PASS` 후) | `re2omyd.com`(GitHub 푸시) · `sinsa`(카페24 SFTP `3822` + HTTP 200 확인) | [`deploy/publisher.py`](deploy/publisher.py)<br>[`deploy/git_repo.py`](deploy/git_repo.py) | - |
 | **📊** | **대시보드 갱신** (매일 23:30) | 수집 DB 읽어 `reports/dashboard/index.html` 그래프 갱신 | [`collector/daily_sync.py`](collector/daily_sync.py)<br>[`dashboard/`](dashboard/) | - |
 
 > 위 4~6단계를 한 번에 묶어 돌리는 전체 오케스트레이션 코드는 [`agents/pipeline.py`](agents/pipeline.py), 터미널 실행 입구는 [`run.py`](run.py)입니다.
+>
+> 주간 보고서는 `reports/weekly/<사이트>/<YYYYMMDD_HHMMSS>.md`(대시보드에도 그대로 보임)로 떨어지며 형식이 고정입니다 — **1. 현재 성적표**(키워드·카테고리·인용률·추천률·진단 원인) → **2. 이번 주 진단·경쟁 비교·수정·검수**(2-1 진단 모델=공략 구간과 이유 / 2-2 분석한 경쟁 페이지=1등 페이지 제목·URL·구조 또는 미수집 사유 / 2-3 수정 모델=모드·파일·패치 근거 / 2-4 검수 모델=판정과 실제 반려 사유) → **3. 배포 기록**(커밋·성공 여부).
 
 ---
 
