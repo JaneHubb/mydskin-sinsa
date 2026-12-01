@@ -10,7 +10,7 @@ import pytest
 from agents import EditorAgent, GeoPipeline, MockLLM, VerifierAgent, run_revision_loop
 from agents.onboarding import DEFAULT_EDIT_RULES, Onboarding, OnboardingInput
 from agents.prechecks import apply_unified_diff, run_prechecks
-from agents.schemas import Patch, PlannerResult
+from agents.schemas import EditorResult, Patch, PlannerResult
 from collector import storage
 from collector.daily_sync import run_daily
 from collector.gpt_runner import KST, GptRunner, collect_once, pick_unit
@@ -222,6 +222,10 @@ def test_end_to_end(env):
         "editor_html": editor,   # 원인 유형이 프롬프트를 가른다(geo_index=editor_html / content_gap=editor_content)
         "editor_content": editor,
         "web_searcher": {"evidences": []},
+        # 질문 에이전트의 두 번째 호출: 질문마다 담당 페이지 1개(추천 질문 → 메인 페이지)
+        "question_pages": lambda call: {"mappings": [
+            {"question": q["question"], "page": "index.html", "intent": "most_recommended", "reason": "병원을 고르는 질문"}
+            for q in json.loads(call["messages"][0]["content"])["questions"]]},
         "verifier": [
             {"decision": "FAIL", "violations": [{"file": "index.html", "claim": "평일 10:00 - 20:00", "reason": "F001 값(10:00 - 19:00)과 불일치"}]},
             {"decision": "PASS", "violations": []}],
@@ -307,7 +311,7 @@ def test_end_to_end(env):
     assert result["target_file"] == "index.html" and result["attempts"][-1]["target_file"] == "index.html"
     assert not {"plan", "target_file", "diagnosis"} & set(result["planner"])   # 파일·편집 전략은 플래너 출력에 없다
     ed_call = json.loads(llm.calls_for("editor_content")[0]["messages"][0]["content"])
-    assert {"about.html", "index.html"} <= set(ed_call["editable_pages"])   # 고를 수 있는 후보만 넘긴다
+    assert ed_call["editable_pages"] == ["index.html"]   # 질문의 담당 페이지 하나만 넘긴다(Python 이 고른다)
     assert set(ed_call["files"]) == set(ed_call["editable_pages"])
     assert not {"CNAME", "privacy.html", "consult.html"} & set(ed_call["editable_pages"])  # 보호 파일 제외
     gates = [a["gate"] for a in result["attempts"]]
@@ -466,11 +470,10 @@ def test_claude_code_llm(monkeypatch):
     assert llm.last_meta["web_search_requests"] == 3 and llm.last_meta["web_search_queries"][1] == "리투오 가격"
     assert llm.calls_meta[0]["web_search_requests"] == 0
 
-    # 모델 미지정 → 기본 opus 로 --model 이 붙는다, 다중 메시지는 한 프롬프트로 병합
+    # 모델 미지정 → --model 생략, 다중 메시지는 한 프롬프트로 병합
     monkeypatch.delenv("CLAUDE_CLI_MODEL")
     bare = ClaudeCodeLLM()
-    bcmd = bare.build_command("sys")
-    assert bare.model == "opus" and bcmd[bcmd.index("--model") + 1] == "opus"
+    assert "--model" not in bare.build_command("sys")
     assert "<이전 응답>" in bare._prompt([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}])
 
     # 오류 처리
@@ -485,22 +488,6 @@ def test_claude_code_llm(monkeypatch):
     assert AnthropicLLM.__name__ == "AnthropicLLM"  # anthropic_api 백엔드는 SDK 지연 import라 여기서 생성하지 않음
     with pytest.raises(NotImplementedError):  # 도구 요청은 claude_cli 전용(조용히 무시하지 않음)
         AnthropicLLM.complete(object(), agent="q", system="s", messages=[], schema=PlannerResult, tools=["WebSearch"])
-
-
-# ---------------- 기본 모델: CLAUDE_CLI_MODEL 미설정 시 opus 고정 ----------------
-def test_claude_cli_default_model_is_opus(monkeypatch):
-    """`.env` 에 CLAUDE_CLI_MODEL 이 없어도 weekly·discover 는 opus 로 돈다."""
-    from agents.llm import ClaudeCodeLLM
-
-    monkeypatch.delenv("CLAUDE_CLI_MODEL", raising=False)
-    llm = ClaudeCodeLLM()
-    cmd = llm.build_command("sys")
-    assert llm.model == "opus" and cmd[cmd.index("--model") + 1] == "opus"
-    assert ClaudeCodeLLM(model="sonnet").model == "sonnet"  # 명시 인자가 우선
-    monkeypatch.setenv("CLAUDE_CLI_MODEL", "sonnet")
-    assert ClaudeCodeLLM().model == "sonnet"  # .env 지정도 우선
-    monkeypatch.setenv("CLAUDE_CLI_MODEL", "")
-    assert ClaudeCodeLLM().model == "opus"  # 빈 값은 기본 opus 로
 
 
 # ---------------- 근거 리서치 에이전트: 웹 검색·열기 도구 + 검색 필요 여부 자율 판단 ----------------
@@ -777,7 +764,7 @@ def test_brand_domains_recognize_standard_and_cafe24_alias():
     T = Targets.load(ROOT / "config" / "targets.json")
     domains = T.brand["brand_domains"]
     assert "mydskin.co.kr/sinsa" in domains and "mydcompany.cafe24.com/sinsa" in domains
-    assert T.site("sinsa")["homepage_url"] == "http://www.mydskin.co.kr/sinsa/"
+    assert T.site("skin-botox")["homepage_url"] == "http://www.mydskin.co.kr/sinsa/"
 
     turn = {"answer_text": "설명", "sources": [
         {"url": "http://www.mydskin.co.kr/sinsa/skin-botox.html", "section": "citation"},
@@ -802,10 +789,10 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
     at = lambda h: datetime(2026, 11, 18, h, 0, tzinfo=KST)
     assert [T.keyword_for_hour(at(h))["keyword"] for h in (0, 1, 10, 13, 22, 23)] == \
         ["re2o", "스킨보톡스", "re2o", "스킨보톡스", "re2o", "스킨보톡스"]
-    re2o, sinsa = T.site("re2omyd"), T.site("sinsa")
+    re2o, sinsa = T.site("re2omyd"), T.site("skin-botox")
     assert re2o["keywords"] == ["re2o"] and re2o["repo"] == "re2omyd-admin/webroot" and T.repo_connected("re2omyd")
     assert sinsa["keywords"] == ["스킨보톡스"] and sinsa["focus_pages"] == ["skin-botox.html"]
-    assert sinsa["repo"] == "" and T.repo_connected("sinsa")  # 소스 레포는 없지만 카페24 SFTP 미러로 배포한다
+    assert sinsa["repo"] == "" and T.repo_connected("skin-botox")  # 소스 레포는 없지만 카페24 SFTP 미러로 배포한다
     assert sinsa["brand_aliases"] == ALIASES and sinsa["alias_all_of"] == RULES
     assert [k["discover_context"] for k in T.keywords] == [
         "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)",
@@ -2353,7 +2340,7 @@ def test_question_stats_are_per_question_sessions(tmp_path):
     ])
     stats = question_stats(conn, since="2026-11-11T03:00:00+09:00")
     assert stats[0] == {"keyword": "re2o", "category": "가격·비용", "question": "리투오 가격 얼마인가요?",
-                        "n": 2, "citation_rate": 0.5, "recommendation_rate": 0.0}
+                        "n": 2, "citation_rate": 0.5, "recommendation_rate": 0.0, "followups": []}
     assert stats[1]["question"] == "리투오 할인 있나요?" and stats[1]["recommendation_rate"] == 1.0
     assert question_stats(conn, since="2027-01-01T00:00:00+09:00") == []
 
@@ -2753,6 +2740,16 @@ def test_editable_candidates_are_ranked_for_the_editor():
     assert len(ranked) == 4 and ranked[0] == "b.html"          # focus_pages 가 먼저
     assert ranked[1] == "a.html"                               # 나머지는 관련도(가격 토큰 多) 순
     assert rank_editable_pages(profile, contents, target, limit=2) == ["b.html", "a.html"]
+    # 문서 파일(README.md)은 환자·AI가 읽는 페이지가 아니라 후보에 넣지 않는다 — 주제어가 많아도 마찬가지
+    wordy = {**contents, "README.md": "리투오 가격 비용 " * 50}
+    assert "README.md" not in rank_editable_pages(profile, wordy, target, limit=10)
+    assert rank_editable_pages(profile, wordy, target, limit=10) == ["b.html", "a.html", "c.html", "llms.txt"]
+    # 질문 낱말은 조사를 떼고 비교한다('리투오가' → '리투오'), 어디에나 나오는 말은 뺀다
+    from agents.planner_analysis import _target_tokens
+    assert _target_tokens({"keyword": "re2o", "category": "비교·선택",
+                           "target_question": "요즘 리투오가 왜 이렇게 인기야? 기존 스킨부스터보다 정말 효과가 좋은 거야?",
+                           "followups": ["PN 주사와는 뭐가 달라?"]}) == [
+        "re2o", "비교", "선택", "리투오", "인기", "스킨부스터", "효과", "PN", "주사와", "뭐가", "달라"]
     # 공략 대상이 비면 프로필 순서를 지킨다(추측 없음)
     assert rank_editable_pages(profile, contents, None)[:3] == ["b.html", "a.html", "c.html"]
 
@@ -3301,3 +3298,453 @@ def test_ai_directive_is_a_banned_pattern():
     from agents.prechecks import check_contents
     out = check_contents({"index.html": INDEX}, {"index.html": patched}, PROFILE, DEFAULT_EDIT_RULES)
     assert any("금지어(ai_directive)" in v.reason for v in out)
+
+
+def test_files_named_in_gaps_helper():
+    from agents.planner_analysis import files_named_in_gaps
+
+    files = ["index.html", "re2o.html", "re2o-consultation-guide/index.html", "clinic.html"]
+    gaps = ["[묻힘] 상담 절차 — 경쟁: 상단 / 우리: re2o-consultation-guide/index.html 하단 (팩트: F001)",
+            "[없음] 회복 기간 — 경쟁: 표 / 우리: re2o.html에 없음 (팩트 없음)",
+            "[구조] 진료시간 — 우리: re2o.html 줄글, 없는파일.html 참고"]
+    assert files_named_in_gaps(gaps, files) == ["re2o-consultation-guide/index.html", "re2o.html"]
+    assert files_named_in_gaps(["표 없음", "FAQ 없음"], files) == []
+
+
+_Q_COST = "리투오 비용은 어떻게 정해져?"
+_Q_STATS = [{"keyword": "re2o", "category": "가격·비용", "question": _Q_COST, "n": 6, "citation_rate": 0.0,
+             "recommendation_rate": 0.0, "followups": ["상담만 받아도 돼?"]},
+            {"keyword": "re2o", "category": "정보 탐색", "question": "리투오가 뭐야?", "n": 6, "citation_rate": 0.0,
+             "recommendation_rate": 0.0, "followups": []}]
+
+
+def _mapper(page, intent="most_cited", fit="good", suggestion=""):
+    return lambda call: {"mappings": [{"question": q["question"], "page": page, "intent": intent, "fit": fit,
+                                       "reason": "비용 질문은 비용 안내 페이지", "new_page_suggestion": suggestion}
+                                      for q in json.loads(call["messages"][0]["content"])["questions"]]}
+
+
+def _paged_pipeline(tmp_path, llm, summary=None, pages=("index.html", "cost.html", "about.html"), geo=()):
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    prof = json.loads((cfg / "site_profile.json").read_text(encoding="utf-8"))
+    prof.update(editable_pages=list(pages), focus_pages=[], geo_files=list(geo))
+    (cfg / "site_profile.json").write_text(json.dumps(prof, ensure_ascii=False), encoding="utf-8")
+    repo = _WeeklyRepo()
+    repo.files["cost.html"] = "<html><head><title>비용 안내</title></head><body><h1>비용 안내</h1>\n<p>원장 상담 후 책정합니다.</p>\n</body></html>\n"
+    repo.files["about.html"] = "<html><head><title>병원 소개</title></head><body><h1>소개</h1>\n<p>re2o 리투오 가격 비용 " + "안내 " * 50 + "</p>\n</body></html>\n"
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=repo, publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (summary or WEEKLY_SUMMARY[:1], WEEKLY_PATTERNS[:1]),
+                       question_provider=lambda: _Q_STATS,
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    return pipe, cfg, repo
+
+
+def test_question_agent_maps_the_page_and_python_passes_only_that_page(tmp_path, capsys):
+    """질문별 담당 페이지는 질문 에이전트가 정하고, 플래너·에디터는 Python 이 넘긴 그 페이지 하나만 본다."""
+    patch = {"target_file": "cost.html", "patches": [{"file": "cost.html", "cited_fact_ids": ["F001"], "rationale": "t",
+             "diff": "--- a/cost.html\n+++ b/cost.html\n@@ inline @@\n-<p>원장 상담 후 책정합니다.</p>\n+<p>원장 상담 후 책정합니다. 진료시간 평일 10:00 - 19:00</p>\n"}]}
+    llm = _weekly_llm(patch=patch, extra={"question_pages": _mapper("cost.html", intent="most_cited")})
+    pipe, cfg, repo = _paged_pipeline(tmp_path, llm)
+    r = pipe.weekly_cycle([])
+    out = capsys.readouterr().out
+
+    # 짝짓기 호출: 질문과 페이지 목록(파일·제목·소제목)만 받고 웹 검색은 쓰지 않는다. 브랜드 팩트·본문 전체는 안 간다.
+    call = llm.calls_for("question_pages")[0]
+    sent = json.loads(call["messages"][0]["content"])
+    assert call["tools"] == [] and set(sent) == {"questions", "pages"}
+    assert [q["question"] for q in sent["questions"]] == [_Q_COST] and sent["questions"][0]["followups"] == ["상담만 받아도 돼?"]
+    assert {p["file"] for p in sent["pages"]} == {"index.html", "cost.html", "about.html"}
+    assert next(p for p in sent["pages"] if p["file"] == "cost.html")["title"] == "비용 안내"
+
+    # 저장: question_pages.json — 다음 주에는 다시 묻지 않는다
+    saved = json.loads((cfg / "question_pages.json").read_text(encoding="utf-8"))["pages"]
+    assert saved[0]["page"] == "cost.html" and saved[0]["source"] == "agent" and saved[0]["question"] == _Q_COST
+
+    # 플래너·에디터: 담당 페이지 1개만(낱말이 훨씬 많이 겹치는 about.html 은 보지 않는다)
+    planner = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
+    assert [p["file"] for p in planner["own_pages"]] == ["cost.html"]
+    assert planner["target"]["target_page"] == "cost.html" and planner["target"]["edit_scope"] == "page"
+    ed = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
+    assert ed["editable_pages"] == ["cost.html"] and list(ed["files"]) == ["cost.html"]
+    assert r["target_page"] == "cost.html" and r["editable_candidates"] == ["cost.html"] and r["edit_scope"] == "page"
+    assert r["target_file"] == "cost.html" and r["decision"] == "PASS"
+    assert r["target"]["intent"] == "most_cited" and r["target"]["intent_basis"] == "질문별 지정"
+    assert "담당 페이지: cost.html" in out and "질문별 담당 페이지 1건 새로 지정" in out
+
+    pipe.weekly_cycle([])
+    assert len(llm.calls_for("question_pages")) == 1                      # 두 번째 주: 표에서 찾는다
+
+
+def test_poor_fit_page_is_still_used_and_new_page_is_only_suggested(tmp_path, capsys):
+    """딱 맞는 페이지가 없어도 가장 가까운 페이지를 쓰고, 새 페이지는 보고서에 제안만 한다(사람이 정한다)."""
+    from agents.pipeline import weekly_report_md
+    llm = _weekly_llm(extra={"question_pages": _mapper("index.html", fit="poor", suggestion="비용 안내 전용 페이지")})
+    pipe, cfg, _ = _paged_pipeline(tmp_path, llm, pages=("index.html", "about.html"))
+    r = pipe.weekly_cycle([])
+    assert r["target_page"] == "index.html" and r["page_mapping"]["fit"] == "poor"
+    assert r["new_page_suggestions"][0]["new_page_suggestion"] == "비용 안내 전용 페이지"
+    md = "\n".join(weekly_report_md(r, "테스트병원"))
+    assert "새 페이지 제안" in md and "비용 안내 전용 페이지" in md and "사람이" in md
+    assert "새 페이지 제안: 비용 안내 전용 페이지" in capsys.readouterr().out
+
+
+def test_question_page_table_rules(tmp_path):
+    from agents.question_pages import ensure_question_pages, load_map, lookup, question_key, save_map
+    contents = {"index.html": "<title>메인</title><h1>병원</h1>", "cost.html": "<title>비용</title><h1>비용 안내</h1>",
+                "404.html": "<h1>없음</h1>", "llms.txt": "x"}
+    qs = [{"keyword": "re2o", "category": "가격·비용", "question": "비용은 어떻게 정해져?", "followups": []},
+          {"keyword": "re2o", "category": "병원 추천", "question": "어디가 잘해?", "followups": []}]
+    assert question_key("비용은  어떻게 정해져 ?") == question_key("비용은 어떻게 정해져?")
+
+    # 에이전트가 없는 파일을 적거나 답을 빼먹으면 Python 이 가장 가까운 페이지로 채운다(404·텍스트 파일은 후보가 아니다)
+    seen = {}
+    def mapper(questions, pages):
+        seen["pages"] = [p["file"] for p in pages]
+        return [{"question": "비용은 어떻게 정해져?", "page": "없는파일.html", "intent": "most_cited"}]
+    rows, added = ensure_question_pages(mapper=mapper, config_dir=tmp_path, contents=contents, questions=qs,
+                                        category_pages={"가격·비용": "cost.html"})
+    assert seen["pages"] == ["index.html", "cost.html"] and len(added) == 2
+    assert lookup(rows, "re2o", "비용은 어떻게 정해져?")["page"] == "cost.html"
+    assert {r["source"] for r in rows} == {"fallback"}
+
+    # 임시로 채운 줄은 다음 실행에서 다시 묻고, 사람이 고친 줄은 건드리지 않는다
+    rows[1].update(page="index.html", source="manual")
+    save_map(tmp_path, rows)
+    asked = {}
+    def mapper2(questions, pages):
+        asked["q"] = [q["question"] for q in questions]
+        return [{"question": q["question"], "page": "index.html", "intent": "most_cited", "fit": "good"} for q in questions]
+    rows, added = ensure_question_pages(mapper=mapper2, config_dir=tmp_path, contents=contents, questions=qs)
+    assert asked["q"] == ["비용은 어떻게 정해져?"] and [a["source"] for a in added] == ["agent"]
+    by = {r["question"]: r for r in load_map(tmp_path)}
+    assert by["비용은 어떻게 정해져?"]["page"] == "index.html" and by["어디가 잘해?"]["source"] == "manual"
+
+    # 담당 페이지가 사이트에서 없어지면 그 질문은 다시 짝짓는다. 짝짓기가 실패해도 멈추지 않는다.
+    def broken(questions, pages):
+        raise RuntimeError("LLM 실패")
+    del contents["index.html"]
+    rows, added = ensure_question_pages(mapper=broken, config_dir=tmp_path, contents=contents, questions=qs)
+    assert {a["page"] for a in added} == {"cost.html"} and lookup(rows, "re2o", "어디가 잘해?", ["cost.html"])
+
+
+_ZERO = [{"keyword": "re2o", "category": c, "n": 6, "citation_rate": 0.0, "recommendation_rate": 0.0, "mention_rate": 0.0}
+         for c in ("가격·비용", "정보 탐색")]
+
+
+def test_site_scope_rule():
+    from agents.question_pages import site_scope
+    assert site_scope(_ZERO, "re2o", False, 5)[0] == "site"
+    assert site_scope(_ZERO, "re2o", True, 5)[0] == "page"                 # 이미 해 봤으면 담당 페이지
+    assert site_scope(WEEKLY_SUMMARY, "re2o", False, 5)[0] == "page"       # 다른 카테고리에서는 잡힌다
+    assert site_scope(_ZERO[:1], "re2o", False, 7)[0] == "page"            # 표본 부족
+    assert site_scope(_ZERO, "다른키워드", False, 5)[0] == "page"
+
+
+def test_site_never_found_reviews_home_llms_sitemap_then_assigned_page(tmp_path, capsys):
+    """어느 질문에서도 사이트가 안 잡히면 메인·llms.txt·sitemap.xml 을 전체 검토하고, 다음에 또 뽑히면 담당 페이지를 고친다."""
+    patch = {"target_file": "llms.txt", "patches": [
+        {"file": "llms.txt", "cited_fact_ids": ["F001"], "rationale": "누락 페이지 추가",
+         "diff": "--- a/llms.txt\n+++ b/llms.txt\n@@ -1,1 +1,2 @@\n # 병원\n+- 비용 안내: " + BASE + "cost.html\n"},
+        {"file": "sitemap.xml", "cited_fact_ids": ["F001"], "rationale": "누락 페이지 추가",
+         "diff": "--- a/sitemap.xml\n+++ b/sitemap.xml\n@@ inline @@\n-</urlset>\n+<url><loc>" + BASE + "cost.html</loc></url></urlset>\n"},
+        {"file": "cost.html", "cited_fact_ids": [], "rationale": "범위 밖", "diff": "--- a/cost.html\n+++ b/cost.html\n@@ inline @@\n-비용 안내\n+비용\n"}]}
+    llm = _weekly_llm(patch=patch, extra={"question_pages": _mapper("cost.html")})
+    pipe, cfg, repo = _paged_pipeline(tmp_path, llm, summary=_ZERO, geo=("llms.txt", "sitemap.xml"))
+    repo.files["llms.txt"] = "# 병원\n"
+    repo.files["sitemap.xml"] = "<urlset><url><loc>" + BASE + "</loc></url></urlset>\n"
+    r = pipe.weekly_cycle([])
+    out = capsys.readouterr().out
+
+    assert r["edit_scope"] == "site" and r["editable_candidates"] == ["index.html", "llms.txt", "sitemap.xml"]
+    assert r["target_page"] == "cost.html"                                 # 담당 페이지는 기록해 두지만 이번 주에는 고치지 않는다
+    planner = json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])
+    assert [p["file"] for p in planner["own_pages"]] == ["index.html", "llms.txt", "sitemap.xml"]
+    inv = {x["file"]: x for x in planner["target"]["site_inventory"]}
+    assert inv["cost.html"]["in_sitemap"] is False and inv["cost.html"]["in_llms_txt"] is False
+    assert inv["cost.html"]["linked_from_home"] is False and inv["index.html"]["in_sitemap"] is True
+    assert r["planner"]["cause_type"] == "geo_index" and not llm.calls_for("web_searcher")
+    ed = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
+    assert ed["editable_pages"] == ["index.html", "llms.txt", "sitemap.xml"]
+    assert r["target_files"] == ["llms.txt", "sitemap.xml"] and r["decision"] == "PASS"   # 범위 밖 cost.html 패치는 버린다
+    assert "사이트 전체(index.html, llms.txt, sitemap.xml)" in out
+
+    r2 = pipe.weekly_cycle([])                                             # 수치가 그대로인데 또 뽑힘 → 담당 페이지
+    assert r2["edit_scope"] == "page" and r2["editable_candidates"] == ["cost.html"]
+    assert "이미 손봤는데도" in r2["edit_scope_basis"]
+
+
+def test_editor_may_patch_several_files_only_in_site_scope():
+    from agents.editor import pick_target_file
+    p = lambda f: Patch(file=f, diff="--- a/x\n+++ b/x\n@@ inline @@\n-a\n+b\n", cited_fact_ids=[], rationale="t")
+    res = EditorResult(target_file="index.html", patches=[p("index.html"), p("llms.txt"), p("llms.txt"), p("etc.html")])
+    allowed = ["index.html", "llms.txt", "sitemap.xml"]
+    assert [x.file for x in pick_target_file(res, allowed, multi_file=True).patches] == ["index.html", "llms.txt"]
+    assert [x.file for x in pick_target_file(res, allowed).patches] == ["index.html"]
+
+
+def test_question_intent_overrides_category_guess_for_competitor_choice():
+    from agents.planner_analysis import category_targets
+    pattern = {"keyword": "re2o", "category": "정보 탐색", "top_competitors": ["A피부과"],
+               "top_competitors_ranked": [{"clinic": "A피부과", "count": 3, "score": 9, "avg_rank": 1.0}],
+               "top_source_urls": [{"url": "https://paper.example/study", "title": "논문", "count": 5},
+                                   {"url": "https://a-clinic.example/", "title": "A피부과", "count": 2}]}
+    cited, _ = category_targets(pattern)
+    assert cited[0]["intent"] == "most_cited"                              # 카테고리 이름으로는 인용형
+    rec, _ = category_targets(pattern, intent_override=("most_recommended", "질문별 지정"))
+    assert rec[0]["intent"] == "most_recommended" and rec[0]["intent_basis"] == "질문별 지정"
+
+
+def test_followups_come_from_what_was_actually_asked(tmp_path):
+    """후속 질문은 질문 목록이 아니라 수집 기록에서 가져온다 — 목록이 바뀐 달에도 진단은 실제 대화 묶음을 본다."""
+    from agents.planner import recorded_followups, select_target_segment
+    from collector.storage import question_stats
+
+    main, f1, f2, old = "요즘 리투오가 왜 인기야?", "PN 주사와 뭐가 달라?", "어떤 병원에서 맞아야 해?", "예전 후속 질문"
+    conn = storage.connect(tmp_path / "geo.db")
+    rows = []
+    for run, ts, follow in (("A", "2026-11-25T10:00:00+09:00", [old]),          # 예전 조합 1번
+                            ("B", "2026-11-26T10:00:00+09:00", [f1, f2]),       # 지금 조합 2번 → 가장 자주 쓰인 조합
+                            ("C", "2026-11-27T10:00:00+09:00", [f1, f2])):
+        rows.append(_row(run, 0, ts, cat="비교·선택", question=main))
+        rows += [{**_row(run, i, ts, cat="비교·선택", question=q), "is_followup": 1}
+                 for i, q in enumerate(follow, start=1)]
+    rows.append(_row("D", 0, "2026-11-27T11:00:00+09:00", cat="비교·선택", question="후속 없이 물은 질문"))
+    storage.insert_rows(conn, rows)
+    stats = question_stats(conn, since="2026-11-20T00:00:00+09:00")
+    by_q = {s["question"]: s for s in stats}
+    assert by_q[main]["n"] == 3 and by_q[main]["followups"] == [f1, f2]
+    assert by_q["후속 없이 물은 질문"]["followups"] == []
+    assert set(by_q) == {main, "후속 없이 물은 질문"}                # 후속 질문은 따로 성적을 매기지 않는다
+
+    assert recorded_followups(stats, "re2o", "비교·선택", main) == [f1, f2]
+    assert recorded_followups(stats, "re2o", "비교·선택", "없는 질문") == []
+    # 질문 목록에는 이 질문이 없다(이번 달에 문장이 바뀜) — 그래도 기록에서 후속 질문을 가져온다
+    queries = [{"brand": "리주비놀", "keyword": "re2o", "categories": [
+        {"name": "비교·선택", "queries": [{"main": "이번 달에 바뀐 새 문장", "followups": ["새 후속"]}]}]}]
+    summary = [{"keyword": "re2o", "category": "비교·선택", "n": 4, "citation_rate": 0.0, "recommendation_rate": 0.0}]
+    target = select_target_segment(summary, question_stats=stats, brand="리주비놀", queries=queries)
+    assert target["target_question"] in (main, "후속 없이 물은 질문")
+    picked = select_target_segment(summary, question_stats=[by_q[main]], brand="리주비놀", queries=queries)
+    assert picked["target_question"] == main and picked["followups"] == [f1, f2]
+    # 기록에 후속 질문이 없을 때만 질문 목록에서 찾는다
+    listed = [{"brand": "리주비놀", "keyword": "re2o", "categories": [
+        {"name": "비교·선택", "queries": [{"main": "후속 없이 물은 질문", "followups": ["목록의 후속"]}]}]}]
+    fallback = select_target_segment(summary, question_stats=[by_q["후속 없이 물은 질문"]], brand="리주비놀",
+                                     queries=listed)
+    assert fallback["followups"] == ["목록의 후속"]
+
+
+def test_renamed_site_stops_until_old_folders_are_moved(tmp_path, monkeypatch):
+    """사이트 이름을 바꾼 뒤 예전 이름의 폴더가 남아 있으면, 빈 폴더로 새로 시작하지 않고 옮기는 명령을 알려 주며 멈춘다."""
+    import run
+    from collector.targets import Targets
+
+    T = Targets.load(ROOT / "config" / "targets.json")
+    assert T.site("skin-botox")["former_ids"] == ["sinsa"] and "sinsa" not in T.sites
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    monkeypatch.setattr(run, "REPORTS", tmp_path / "reports")
+    site = T.site("skin-botox")
+    (tmp_path / "data" / "sinsa").mkdir(parents=True)                 # 예전 이름의 수집 기록만 있는 상태
+    with pytest.raises(SystemExit) as stop:
+        run._dirs(site)
+    assert "mv data/sinsa data/skin-botox" in str(stop.value)
+    (tmp_path / "data" / "sinsa").rename(tmp_path / "data" / "skin-botox")   # 옮기고 나면 정상 진행
+    cfg, data = run._dirs(site)
+    assert data == tmp_path / "data" / "skin-botox" and cfg == tmp_path / "config" / "sites" / "skin-botox"
+
+
+def test_category_page_is_the_fallback_when_no_question_is_known(tmp_path, capsys):
+    """공략 질문이 없을 때(질문 목록·성적이 아직 없음)는 카테고리 담당 페이지를 쓴다 — 그 페이지 하나만 넘긴다."""
+    from agents.planner_analysis import category_page, rank_editable_pages
+
+    profile = {"editable_pages": ["index.html", "re2o.html", "re2o-cost-guide/index.html"], "focus_pages": ["re2o.html"],
+               "category_pages": {"가격·비용": "re2o-cost-guide/index.html", "비교·선택": "없는-파일.html"}}
+    target = {"keyword": "re2o", "category": "가격·비용"}
+    assert category_page(profile, target) == "re2o-cost-guide/index.html"
+    assert category_page(profile, {"category": "비교·선택"}) == ""          # 수정 가능 목록에 없는 파일은 무시
+    assert category_page(profile, {"category": "정보 탐색"}) == "" and category_page({}, target) == ""
+    contents = {"index.html": "리투오 가격 비용 " * 30, "re2o.html": "리투오", "re2o-cost-guide/index.html": "안내"}
+    assert rank_editable_pages(profile, contents, target)[0] == "re2o-cost-guide/index.html"   # focus·낱말 순위보다 앞
+    assert rank_editable_pages(profile, contents, {"category": "정보 탐색"})[0] == "re2o.html"
+
+    cfg, traces = _weekly_config(tmp_path), tmp_path / "traces"
+    prof = json.loads((cfg / "site_profile.json").read_text(encoding="utf-8"))
+    prof.update(editable_pages=["index.html", "cost.html"], focus_pages=["index.html"],
+                category_pages={"가격·비용": "cost.html"})
+    (cfg / "site_profile.json").write_text(json.dumps(prof, ensure_ascii=False), encoding="utf-8")
+    repo = _WeeklyRepo()
+    repo.files["cost.html"] = "<html><body><h1>비용 안내</h1><p>원장 상담 후 책정합니다.</p></body></html>"
+    llm = _weekly_llm()
+    pipe = GeoPipeline(llm=llm, config_dir=cfg, repo=repo, publisher=FakePublisher(), trace_dir=traces,
+                       summary_provider=lambda: (WEEKLY_SUMMARY[:1], WEEKLY_PATTERNS[:1]),
+                       page_fetcher=lambda url, timeout=6: (COMPETITOR_HTML.encode("utf-8"), "utf-8"))
+    r = pipe.weekly_cycle([])
+    assert r["target_page"] == "cost.html" and r["editable_candidates"] == ["cost.html"]
+    assert json.loads(llm.calls_for("planner")[0]["messages"][0]["content"])["target"]["target_page"] == "cost.html"
+    ed = json.loads(llm.calls_for("editor_html")[0]["messages"][0]["content"])
+    assert ed["target"]["target_page"] == "cost.html" and ed["editable_pages"] == ["cost.html"]
+    out = capsys.readouterr().out
+    assert "담당 페이지: cost.html" in out and not llm.calls_for("question_pages")
+    # 스타일시트가 없는 사이트: 디자인 검사를 건너뛴 사실이 로그·결과·리포트에 남는다. 사용 모델도 기록된다.
+    from agents.pipeline import weekly_report_md
+    assert "디자인 검사 제한" in out and r["design_check"]["problem"] and r["llm_models"] == []
+    md = "\n".join(weekly_report_md(r, "테스트병원"))
+    assert "디자인 검사 제한" in md and "사용 모델" in md
+
+
+def test_news_link_is_added_to_menu_and_footer_once():
+    """메뉴 스크립트: '스킨보톡스' 다음에 '공식 자료·소식' 링크를 상단·하단에 한 번씩만 넣고 나머지는 그대로 둔다."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("add_news_nav_link", ROOT / "scripts" / "add_news_nav_link.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    news = (ROOT / "templates" / "sinsa_news.html").read_text(encoding="utf-8")
+    assert mod.has_links(news.encode("utf-8")) == (True, True)             # news.html 자체에는 이미 있다
+    # 메인 페이지 모양: 같은 틀에서 news 링크만 없는 상태
+    page = news.replace('<a aria-current="page" href="news.html">공식 자료·소식</a>\n', "") \
+               .replace('<li><a href="news.html">공식 자료·소식</a></li>', "")
+    data = page.encode("utf-8")
+    assert mod.has_links(data) == (False, False)
+    new, done = mod.rewrite(data)
+    assert done == ["상단 메뉴", "하단 바로가기"] and mod.has_links(new) == (True, True)
+    text = new.decode("utf-8")
+    assert '<a href="skin-botox.html">스킨보톡스</a>\n<a href="news.html">공식 자료·소식</a>' in text
+    assert '<li><a href="skin-botox.html">스킨보톡스</a></li><li><a href="news.html">공식 자료·소식</a></li>' in text
+    assert text.count('href="news.html"') == 2 and len(new) > len(data)
+    assert mod.rewrite(new) == (new, [])                                   # 두 번 돌려도 더 넣지 않는다
+    # EUC-KR 페이지에는 같은 인코딩으로 넣는다
+    euc = page.replace('charset="utf-8"', 'charset="euc-kr"').encode("cp949", "ignore")
+    new_euc, done_euc = mod.rewrite(euc)
+    assert done_euc == ["상단 메뉴", "하단 바로가기"] and "공식 자료·소식" in new_euc.decode("cp949")
+
+
+# ---------------------------------------------------------------------------
+# 디자인 키트: 사이트 스타일시트에 없는 클래스·표·긴 문단을 막는다
+# ---------------------------------------------------------------------------
+class _FakeRepo:
+    def __init__(self, files):
+        self.files = files
+
+    def read(self, path):
+        return self.files[path]
+
+
+_KIT_CSS = ".fact-block{padding:40px 0}.fact-block p{margin:0}.source-box{padding:25px}details{border:0}"
+_KIT_PAGE = ('<html><head><link rel="stylesheet" href="/assets/css/style.css"></head><body class="sub-page">'
+             '<article class="fact-block"><p>짧은 문단입니다.</p></article></body></html>')
+
+
+def _kit():
+    from agents.design_kit import build_design_kit
+    return build_design_kit(_FakeRepo({"assets/css/style.css": _KIT_CSS}), {"re2o.html": _KIT_PAGE, "README.md": "x"})
+
+
+def test_design_kit_reads_classes_from_site_stylesheet():
+    kit = _kit()
+    assert kit["stylesheets"] == ["assets/css/style.css"]
+    assert {"fact-block", "source-box"} <= set(kit["classes"])
+    assert "details" in kit["styled_tags"] and "table" not in kit["styled_tags"]
+    assert 200 <= kit["paragraph_limit"] <= 350
+
+
+def test_design_violations_flag_unstyled_class_table_and_long_paragraph():
+    from agents.design_kit import design_violations
+    kit = _kit()
+    bad = _KIT_PAGE.replace("</body>", '<table class="compare-table"><tr><td>a</td></tr></table><p>' + "가" * 400 + "</p></body>")
+    reasons = " ".join(v.reason for v in design_violations("re2o.html", _KIT_PAGE, bad, kit))
+    assert "없는 클래스" in reasons and "표(table)" in reasons and "너무 김" in reasons
+    good = _KIT_PAGE.replace("</body>", '<article class="fact-block"><p>새 문단도 짧습니다.</p></article></body>')
+    assert design_violations("re2o.html", _KIT_PAGE, good, kit) == []
+    assert design_violations("re2o.html", "", _KIT_PAGE, kit) == []      # 새 파일의 body 클래스는 문제 삼지 않는다
+    assert design_violations("llms.txt", "", "<p class='zzz'>x</p>", kit) == []
+
+
+def test_prechecks_reject_patch_that_breaks_design():
+    kit = _kit()
+    import difflib
+    old = _KIT_PAGE.replace("><", ">\n<") + "\n"
+    new = old.replace("</body>", '<div class="geo-new-box" style="color:red">x</div>\n</body>')
+    diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), "a/re2o.html", "b/re2o.html"))
+    patch = Patch(file="re2o.html", diff=diff, cited_fact_ids=[], rationale="t")
+    v, _ = run_prechecks({"re2o.html": old}, [patch], FACTS, PROFILE, DEFAULT_EDIT_RULES, design_kit=kit)
+    assert any("디자인" in x.reason for x in v), v
+    v, _ = run_prechecks({"re2o.html": old}, [patch], FACTS, PROFILE, DEFAULT_EDIT_RULES)
+    assert not any("디자인" in x.reason for x in v)
+
+
+# ---------------------------------------------------------------------------
+# 중복 내용 · 글자 수 기준 변경 크기 · 디자인 검사 경고 · 사용 모델 기록
+# ---------------------------------------------------------------------------
+_CARDS = ('<html><body>\n<article><h3>캐뉼라</h3><p>작은 진입점을 통해 캐뉼라를 사용하여 넓은 층에 분포시키는 방식입니다.</p></article>\n'
+          '<article><h3>손주사</h3><p>의료진이 주사로 부위와 깊이를 조절하며 직접 주입하는 방식입니다.</p></article>\n</body></html>\n')
+
+
+def test_repeating_existing_content_as_a_table_is_rejected():
+    from agents.design_kit import duplicate_blocks, duplicate_violations
+    table = ('<table><tr><th>캐뉼라</th><td>작은 진입점을 통해 캐뉼라를 사용하여 넓은 층에 분포시키는 방식</td></tr>'
+             '<tr><th>손주사</th><td>의료진이 주사로 부위와 깊이를 조절하며 직접 주입하는 방식입니다.</td></tr></table>\n')
+    new = _CARDS.replace("</body>", table + "</body>")
+    assert len(duplicate_blocks(_CARDS, new)) == 2
+    assert "중복" in duplicate_violations("re2o.html", _CARDS, new)[0].reason
+    once = _CARDS.replace("</body>", "<p>의료진이 주사로 부위와 깊이를 조절하며 직접 주입하는 방식입니다.</p></body>")
+    assert duplicate_violations("re2o.html", _CARDS, once) == []          # 한 줄 되풀이는 허용
+    fresh = _CARDS.replace("</body>", "<p>더마샤인 인젝터는 다침 장비로 정해진 부위에 전달합니다.</p><p>미라젯은 압력으로 전달하는 장비 방식입니다.</p></body>")
+    assert duplicate_violations("re2o.html", _CARDS, fresh) == []         # 새 내용은 문제없음
+    assert duplicate_violations("re2o.html", _CARDS, _CARDS) == []        # 원래 있던 글은 세지 않는다
+    assert duplicate_violations("new.html", "", new) == []                # 새 파일은 보지 않는다
+
+
+def test_change_size_is_measured_in_characters_not_lines():
+    from agents.prechecks import changed_chars
+    old = "<html><body>" + "".join(f"<p>기존 문단 {i} 입니다. 내용이 조금 들어 있습니다.</p>" for i in range(80)) + "</body></html>"
+    assert "\n" not in old and len(old) > 1500                           # 줄바꿈이 없는 한 줄짜리 페이지
+    small = old.replace("</body>", "<p>새 문단 하나.</p></body>")
+    added, removed = changed_chars(old, small)
+    assert 0 < added < 40 and removed == 0
+    huge = old.replace("</body>", "<p>" + "가" * 9000 + "</p></body>")
+
+    def violations(new):
+        diff = f"--- a/index.html\n+++ b/index.html\n@@ inline @@\n-{old}\n+{new}\n"
+        v, _ = run_prechecks({"index.html": old}, [Patch(file="index.html", diff=diff, cited_fact_ids=[], rationale="t")],
+                             FACTS, PROFILE, DEFAULT_EDIT_RULES)
+        return [x.reason for x in v]
+
+    assert not any("변경 범위 과다" in r for r in violations(small))
+    assert any("변경 범위 과다" in r and "자" in r for r in violations(huge))
+
+
+def test_design_check_problem_is_reported_not_skipped_silently():
+    from agents.design_kit import build_design_kit, kit_problem
+    page = {"re2o.html": _KIT_PAGE}
+    assert kit_problem(_kit(), page) == ""
+    assert "찾지 못해" in kit_problem(build_design_kit(_FakeRepo({}), page), page)
+    assert "읽지 못해" in kit_problem(build_design_kit(_FakeRepo({"assets/css/style.css": "p{margin:0}"}), page), page)
+    assert kit_problem(None, {"llms.txt": "x"}) == ""                     # HTML 을 고치지 않으면 경고도 없다
+
+
+def test_models_used_come_from_cli_metadata():
+    from agents.llm import ClaudeCodeLLM, models_used
+    llm = ClaudeCodeLLM(model=None, cli="claude")
+    assert models_used(llm) == []
+    llm.calls_meta = [{"models": ["claude-opus-5-5"]}, {"models": ["claude-opus-5-5", "claude-haiku-5-5"]}]
+    assert models_used(llm) == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert models_used(ClaudeCodeLLM(model="opus", cli="claude")) == ["opus"]
+    assert models_used(MockLLM({})) == []
+
+
+def test_monthly_question_refresh_maps_pages_after_questions_are_made(tmp_path):
+    """질문 갱신 뒤 별도 호출로 담당 페이지를 짝짓는다 — 질문을 만드는 호출에는 우리 페이지 정보가 가지 않는다."""
+    llm = MockLLM({"question_pages": _mapper("cost.html")})
+    pipe, cfg, repo = _paged_pipeline(tmp_path, llm)
+    sets = [{"brand": "리주비놀", "keyword": "re2o", "categories": [
+        {"name": "가격·비용", "queries": [{"main": "비용은 어떻게 정해져?", "followups": ["상담만 받아도 돼?"]}]}]}]
+    added = pipe._map_new_questions(sets)
+    assert [(a["question"], a["page"], a["source"]) for a in added] == [("비용은 어떻게 정해져?", "cost.html", "agent")]
+    assert pipe._map_new_questions(sets) == [] and len(llm.calls_for("question_pages")) == 1   # 이미 있으면 다시 묻지 않는다
+    import inspect
+    from agents.query_discovery import QueryDiscoveryAgent
+    assert "pages" not in inspect.signature(QueryDiscoveryAgent.run).parameters                # 질문 생성에는 페이지 목록이 없다
+    assert GeoPipeline(llm=MockLLM({}), config_dir=cfg, repo=None, publisher=None)._map_new_questions(sets) == []
+
