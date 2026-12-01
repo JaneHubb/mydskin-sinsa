@@ -470,10 +470,17 @@ def test_claude_code_llm(monkeypatch):
     assert llm.last_meta["web_search_requests"] == 3 and llm.last_meta["web_search_queries"][1] == "리투오 가격"
     assert llm.calls_meta[0]["web_search_requests"] == 0
 
-    # 모델 미지정 → --model 생략, 다중 메시지는 한 프롬프트로 병합
+    # 모델 미지정·빈 값 → opus 고정(Claude Code 기본 모델이 아니라 명시 지정), 다중 메시지는 한 프롬프트로 병합
     monkeypatch.delenv("CLAUDE_CLI_MODEL")
     bare = ClaudeCodeLLM()
-    assert "--model" not in bare.build_command("sys")
+    assert bare.model == "opus"
+    cmd_bare = bare.build_command("sys")
+    assert cmd_bare[cmd_bare.index("--model") + 1] == "opus"
+    monkeypatch.setenv("CLAUDE_CLI_MODEL", "")
+    assert ClaudeCodeLLM().model == "opus"  # 빈 문자열도 기본값
+    monkeypatch.setenv("CLAUDE_CLI_MODEL", "sonnet")
+    assert ClaudeCodeLLM().model == "sonnet" and ClaudeCodeLLM(model="haiku").model == "haiku"  # 환경변수·인자 우선
+    monkeypatch.delenv("CLAUDE_CLI_MODEL")
     assert "<이전 응답>" in bare._prompt([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}])
 
     # 오류 처리
@@ -3780,7 +3787,7 @@ def test_design_check_problem_is_reported_not_skipped_silently():
 def test_models_used_come_from_cli_metadata():
     from agents.llm import ClaudeCodeLLM, models_used
     llm = ClaudeCodeLLM(model=None, cli="claude")
-    assert models_used(llm) == []
+    assert models_used(llm) == ["opus"]  # 기본 모델이 opus 로 고정되어 호출 전에도 보고된다
     llm.calls_meta = [{"models": ["claude-opus-5-5"]}, {"models": ["claude-opus-5-5", "claude-haiku-5-5"]}]
     assert models_used(llm) == ["claude-opus-5-5", "claude-haiku-5-5"]
     assert models_used(ClaudeCodeLLM(model="opus", cli="claude")) == ["opus"]

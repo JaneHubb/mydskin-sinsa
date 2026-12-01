@@ -91,7 +91,7 @@ class ClaudeCodeLLM:
     """
 
     def __init__(self, model: str | None = None, cli: str | None = None, timeout_s: float | None = None):
-        self.model = model or os.getenv("CLAUDE_CLI_MODEL") or None  # 미지정 시 Claude Code 기본 모델
+        self.model = model or os.getenv("CLAUDE_CLI_MODEL") or "opus"  # 미지정·빈 값이면 opus 고정
         self.cli = cli or os.getenv("CLAUDE_CLI_PATH", "claude")
         self.timeout_s = timeout_s or float(os.getenv("CLAUDE_CLI_TIMEOUT", "600"))
         self.last_meta: dict = {}

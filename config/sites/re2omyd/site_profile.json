@@ -81,7 +81,9 @@
     "doctor.html",
     "index.html",
     "media.html",
+    "re2o-compare-guide/index.html",
     "re2o-consultation-guide/index.html",
+    "re2o-cost-guide/index.html",
     "re2o-schedule-recovery-guide/index.html",
     "re2o.html"
   ],
@@ -98,5 +100,12 @@
     "re2omyd.com",
     "mydcompany.cafe24.com/sinsa"
   ],
-  "focus_pages": []
+  "focus_pages": [],
+  "category_pages": {
+    "정보 탐색": "re2o.html",
+    "비교·선택": "re2o-compare-guide/index.html",
+    "가격·비용": "re2o-cost-guide/index.html",
+    "부작용·주의사항": "re2o-schedule-recovery-guide/index.html",
+    "병원 추천": "clinic.html"
+  }
 }
