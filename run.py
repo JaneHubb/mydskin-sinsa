@@ -124,7 +124,9 @@ def main() -> None:
     ap.add_argument("--keyword", help="discover·collect 대상 키워드. collect 생략 시 KST 짝수/홀수 시각으로 자동 선택")
     ap.add_argument("--dry-run", action="store_true", help="weekly: 커밋/푸시/업로드 없이 reports/dry_run/ 에 패치만 생성")
     ap.add_argument("--no-deploy", action="store_true", help="onboard: 설정·점검 파일만 생성(커밋/푸시/업로드 없음)")
-    ap.add_argument("--strict-omission-check", action="store_true", help="논문 실험용: 단점 누락도 반려")
+    ap.add_argument("--strict-omission-check", action=argparse.BooleanOptionalAction, default=True,
+                    help="weekly: 부작용·주의·개인차 같은 주의 문구가 줄거나 팩트의 단점이 빠지면 반려(기본 켜짐). "
+                         "끄려면 --no-strict-omission-check")
     ap.add_argument("--force", action="store_true", help="onboard: config 3종을 LLM으로 재생성(fact_id가 바뀜)")
     ap.add_argument("--preflight", action="store_true", help="collect: 질문 없이 로그인·임시채팅·셀렉터만 점검")
     ap.add_argument("--sample", action="store_true", help="dashboard: 수집 데이터가 없으면 '샘플' 표시와 함께 예시 데이터로 렌더링")
