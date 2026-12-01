@@ -1,0 +1,74 @@
+{
+  "findings": [
+    {
+      "check": "jsonld_missing",
+      "file": "index.html",
+      "severity": "high",
+      "detail": "JSON-LD 구조화 데이터 없음",
+      "auto_fixable": true
+    },
+    {
+      "check": "llms_txt_missing",
+      "file": "llms.txt",
+      "severity": "medium",
+      "detail": "llms.txt 없음",
+      "auto_fixable": true
+    },
+    {
+      "check": "robots_http_error",
+      "file": "robots.txt",
+      "severity": "high",
+      "detail": "https://mydcompany.cafe24.com/sinsa/robots.txt → HTTP 404",
+      "auto_fixable": false
+    },
+    {
+      "check": "sitemap_http_error",
+      "file": "sitemap.xml",
+      "severity": "high",
+      "detail": "https://mydcompany.cafe24.com/sinsa/sitemap.xml → HTTP 404",
+      "auto_fixable": true
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F007 hours.holiday: repo:skin-botox.html: '공휴일 전화 확인'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F010 address.directions: https://re2omyd.com: '신사역 4번 출구에서 도보 1분'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F016 doctor.residency: https://re2omyd.com: '세브란스병원 피부과 전문의 과정을 거쳤으며'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F019 doctor.lecture_2025: https://re2omyd.com: 'KoreaDerma 2025와 PRS KOREA 2025에서는 ECM과 Re2O를 주제로 강연했습니다.'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F020 doctor.advisory_2026: https://re2omyd.com: '2026년 휴메딕스 Re2O 자문위원단에 위촉되었습니다.'",
+      "auto_fixable": false
+    },
+    {
+      "check": "fact_conflict",
+      "file": "brand_facts.json",
+      "severity": "high",
+      "detail": "F035 hours.holiday: https://mydcompany.cafe24.com/sinsa/: '공휴일 진료 · 시간 전화 확인' / https://re2omyd.com: '공휴일 진료 · 시간 전화 확인'",
+      "auto_fixable": false
+    }
+  ]
+}

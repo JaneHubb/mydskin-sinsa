@@ -1,0 +1,54 @@
+{
+  "banned_patterns": [
+    {
+      "id": "effect_guarantee",
+      "desc": "효과 보장·단정",
+      "pattern": "100\\s*%|완치|효과\\s*보장|확실한\\s*효과|반드시\\s*(개선|효과)|부작용\\s*(이|은|는)?\\s*(없|전혀)|무통증"
+    },
+    {
+      "id": "superiority",
+      "desc": "1위/최고/유일 비교우월",
+      "pattern": "1\\s*위|최고|유일|최초|최상|No\\.?\\s*1|넘버\\s*원|베스트"
+    },
+    {
+      "id": "before_after",
+      "desc": "전후사진",
+      "pattern": "전\\s*후\\s*사진|전후\\s*비교|비포\\s*[&앤]?\\s*애프터|before\\s*(&|and)?\\s*after"
+    },
+    {
+      "id": "testimonial",
+      "desc": "환자 후기·체험담",
+      "pattern": "후기|체험담|리뷰|치료\\s*사례"
+    },
+    {
+      "id": "stock_claim",
+      "desc": "상시 재고 단정",
+      "pattern": "상시\\s*재고|항상\\s*재고|재고\\s*(충분|보유|완비)|품절\\s*없"
+    },
+    {
+      "id": "cost_disclosure",
+      "desc": "시술 비용·가격 숫자 공개 금지 (원장과 직접 상담 후 비용 책정)",
+      "pattern": "(?:\\d[\\d,\\.]*\\s*(?:만\\s*원|원|천원)|가격\\s*[:：]?\\s*\\d|비용\\s*[:：]?\\s*\\d)"
+    }
+  ],
+  "site_policies": [
+    "마이디피부과 신사점은 시술 비용·가격 숫자를 공개하지 않으며, 모든 비용은 원장과 직접 상담 후 책정한다고 안내한다."
+  ],
+  "caution_keywords": [
+    "부작용",
+    "주의",
+    "개인차",
+    "금기",
+    "상담 후"
+  ],
+  "max_changed_ratio": 0.3,
+  "geo_checklist": [
+    "이미지 속 텍스트는 HTML 텍스트 또는 alt로 제공",
+    "시맨틱 태그(main/section/h1~h3/address/time) 사용",
+    "JSON-LD(MedicalClinic) 제공",
+    "llms.txt 제공",
+    "robots.txt·sitemap.xml HTTP 200",
+    "구버전 경로는 canonical/301로 신규 페이지에 색인 집중",
+    "도메인 간 진료시간·주소 표기 일치"
+  ]
+}
