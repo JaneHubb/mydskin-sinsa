@@ -223,7 +223,7 @@ def test_end_to_end(env):
         "orchestrator_planning": {"priority_targets": [
             {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F002", "F003"]},
             {"file": "privacy.html", "goal": "보호 파일(제거돼야 함)", "allowed_fact_ids": []}]},
-        "strategy": strategy,
+        "strategy_html": strategy,   # StrategyAgent 는 모드별(strategy_html/strategy_content)로 호출한다
         "orchestrator_gatekeeper": [
             {"decision": "FAIL", "violations": [{"file": "index.html", "claim": "평일 10:00 - 20:00", "reason": "F001 값(10:00 - 19:00)과 불일치"}]},
             {"decision": "PASS", "violations": []}],
@@ -300,7 +300,8 @@ def test_end_to_end(env):
     # 수치는 수집 데이터로 덮어씀. 세션 단위: 3턴 대화 중 1턴이라도 인용 → 세션 인용률 1.0
     assert len(w) == 1 and w[0]["citation_rate"] == 1.0 and w[0]["mention_rate"] == 1.0
     assert result["plan"]["priority_targets"] == [
-        {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F003"]}]
+        {"file": "index.html", "goal": "PLAN-GOAL-진료시간 이미지 alt 제공", "allowed_fact_ids": ["F001", "F003"],
+         "strategy_type": "html"}]
     gates = [a["gate"] for a in result["attempts"]]
     assert [g["decision"] for g in gates] == ["FAIL", "FAIL", "PASS"]
     assert "금지어(superiority)" in gates[0]["violations"][0]["reason"]  # 1차: Python 사전 체크가 LLM 없이 반려
@@ -309,7 +310,8 @@ def test_end_to_end(env):
     assert len(gk) == 2
     for call in gk:  # 검수는 플래닝 히스토리와 분리된 stateless 단발 호출
         assert len(call["messages"]) == 1 and "PLAN-GOAL" not in call["messages"][0]["content"]
-        assert "감사관" in call["system"] and set(json.loads(call["messages"][0]["content"])) == {"strict_omission_check", "brand_facts", "changes"}
+        assert "감사관" in call["system"] and set(json.loads(call["messages"][0]["content"])) == {
+            "strict_omission_check", "brand_facts", "site_policies", "changes"}
     assert 'alt="진료시간 평일 10:00 - 19:00"' in repo.read("index.html") and "최고" not in repo.read("index.html")
     assert git.count("push") == pushes + 1 and git.count("merge") == 2
     assert uploader.calls[-1] == ("/sinsa/", ["index.html"]) and result["publish"]["health"][BASE + "index.html"] == 200
@@ -347,7 +349,7 @@ FACTS = {"facts": [{"fact_id": "F001", "type": "hours", "key": "weekday", "value
 
 
 def test_gate_rejects_three_times_without_deploy():
-    llm = MockLLM({"strategy": _patch("진료시간 평일 10:00 - 19:00"),
+    llm = MockLLM({"strategy_html": _patch("진료시간 평일 10:00 - 19:00"),
                    "orchestrator_gatekeeper": {"decision": "FAIL", "violations": [{"file": "index.html", "claim": "x", "reason": "과장"}]}})
     plan = Plan.model_validate({"priority_targets": [{"file": "index.html", "goal": "g", "allowed_fact_ids": ["F001"]}]})
     rev = run_revision_loop(plan=plan, files={"index.html": INDEX}, brand_facts=FACTS, edit_rules=DEFAULT_EDIT_RULES,
@@ -426,7 +428,7 @@ def test_claude_code_llm(monkeypatch):
     gate_cmd, gate_kw = runs[1]
     assert "감사관" in gate_cmd[gate_cmd.index("--system-prompt") + 1] and "GateDecision" in gate_cmd[gate_cmd.index("--system-prompt") + 1]
     assert "PLAN-GOAL" not in gate_kw["input"] and "PLAN-GOAL" not in " ".join(gate_cmd)  # 검수는 플래닝 내용을 보지 못함
-    assert set(json.loads(gate_kw["input"])) == {"strict_omission_check", "brand_facts", "changes"}
+    assert set(json.loads(gate_kw["input"])) == {"strict_omission_check", "brand_facts", "site_policies", "changes"}
 
     # discover(QueryDiscoveryAgent) 호출에만 WebSearch를 연다
     from agents.query_discovery import QueryDiscoveryAgent
@@ -717,7 +719,8 @@ def test_targets_keyword_rotation_and_site_without_repo(tmp_path):
         ["re2o", "스킨보톡스", "re2o", "스킨보톡스", "re2o", "스킨보톡스"]
     re2o, sinsa = T.site("re2omyd"), T.site("sinsa")
     assert re2o["keywords"] == ["re2o"] and re2o["repo"] == "re2omyd-admin/webroot" and T.repo_connected("re2omyd")
-    assert sinsa["keywords"] == ["스킨보톡스"] and sinsa["focus_pages"] == ["skin-botox.html"] and not T.repo_connected("sinsa")
+    assert sinsa["keywords"] == ["스킨보톡스"] and sinsa["focus_pages"] == ["skin-botox.html"]
+    assert sinsa["repo"] == "" and T.repo_connected("sinsa")  # 소스 레포는 없지만 카페24 SFTP 미러로 배포한다
     assert sinsa["brand_aliases"] == ALIASES and sinsa["alias_all_of"] == RULES
     assert [k["discover_context"] for k in T.keywords] == [
         "업종: 피부과 | 주요 상권: 서울 신사역·강남권 | 시술 키워드: Re2O(리투오, ECM 기반 스킨부스터 시술)",
@@ -759,14 +762,15 @@ def _row(run_id, ti, ts, kw="re2o", cat="병원 추천", **kv):
 
 def test_dashboard_rates_are_per_session():
     rows = [  # 세션 A: 후속 질문에서만 추천(2위) / 세션 B: 아무것도 없음
-        _row("A", 0, "2026-11-18T10:00:00+09:00", competitors=["X의원"]),
-        _row("A", 1, "2026-11-18T10:00:00+09:00", recommended=1, mentioned=1, rank=2, competitors=["X의원", "Y피부과"]),
+        _row("A", 0, "2026-11-18T10:00:00+09:00", competitors=["XX의원"]),
+        _row("A", 1, "2026-11-18T10:00:00+09:00", recommended=1, mentioned=1, rank=2, competitors=["XX의원", "YY피부과"]),
         _row("A", 2, "2026-11-18T10:00:00+09:00", cited=1, cited_in_thinking=1),
         _row("B", 0, "2026-11-18T12:00:00+09:00"), _row("B", 1, "2026-11-18T12:00:00+09:00"),
     ]
     d = storage.dashboard_data_from_rows(rows)
-    assert d["overall"] == {"n": 2, "turns": 5, "citation_rate": 0.5, "recommendation_rate": 0.5, "mention_rate": 0.5}
-    assert d["competitors"] == [("X의원", 1), ("Y피부과", 1)]  # 같은 대화의 중복 노출은 1번
+    assert d["overall"] == {"n": 2, "turns": 5, "citation_rate": 0.5, "recommendation_rate": 0.5, "mention_rate": 0.5,
+                           "avg_rank": 2.0}
+    assert d["competitors"] == [["XX의원", 1], ["YY피부과", 1]]  # 같은 대화의 중복 노출은 1번
     assert d["recent"][1]["question"] == "q0" and d["recent"][1]["rank"] == 2 and d["recent"][1]["turns"] == 3
     # 턴 단위 원시 데이터는 DB에 그대로
     conn = storage.connect(":memory:")
